@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import settings
-from app.services import mandarin, singing, subtitle_script, subtitle_sync
+from app.services import mandarin, output as saving, singing, subtitle_script, subtitle_sync
 from app.services.cinematic import recover_roformer, recover_vocals, separate_cinematic_audio
 from app.services.analysis_cache import media_fingerprint, restore_json_artifact, store_json_artifact
 from app.services.gpu_safety import gpu_safety_summary, gpu_stage
@@ -1282,10 +1282,18 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         store.update(job_id, exports=exports)
         log(f"Finished the dubbed Matroska video; QC flagged {cue_qc['flagged_count']} line(s) "
             f"and {len(final_qc['failures'])} delivery issue(s)")
-        delivered = deliver_outputs(job, output, report_html, exports)
-        if delivered:
-            store.update(job_id, delivered_to=str(delivered))
-            log(f"Delivered a copy of the finished dub to {delivered}")
+        try:
+            delivered = save_result(job, output, report_html, exports, final_qc["passed"], log)
+        except (OSError, saving.CannotSave) as exc:
+            # The dub itself is finished and can still be downloaded.
+            store.update(job_id, delivered_to=None, delivery_error=str(exc),
+                         replaced_original=options.get("output_mode") == "replace" and not original_source.exists())
+            log(f"The finished dub could not be saved to its destination: {exc}. Use Download instead")
+        else:
+            if delivered:
+                replaced = options.get("output_mode") == "replace" and delivered == original_source.with_suffix(".mkv")
+                store.update(job_id, delivered_to=str(delivered), delivery_error=None, replaced_original=replaced)
+                log(f"Saved the finished dub to {delivered}")
     except PipelineApproval:
         store.update(job_id, active_processing_seconds=round(active_seconds(), 1), active_run_started_at=None)
     except PipelinePause:
@@ -2300,14 +2308,25 @@ def format_duration(seconds: float) -> str:
     return f"{hours:d}:{minutes:02d}:{secs:02d}"
 
 
+def save_result(job: dict, output: Path, report_html: Path, exports: dict, passed: bool, log: Callable) -> Path | None:
+    mode = job.get("options", {}).get("output_mode")
+    if mode == "alongside":
+        return saving.save_alongside(job, output, exports)
+    if mode == "replace":
+        return saving.replace_original(job, output, exports, passed, log)
+    return deliver_outputs(job, output, report_html, exports)
+
+
 def deliver_outputs(job: dict, output: Path, report_html: Path, exports: dict) -> Path | None:
     """Copy the deliverables to the configured delivery root, if any.
 
     Lets a remote client choose the destination up front instead of downloading
     and moving files afterwards.  The destination is always inside
-    ``settings.dub_delivery_dir``; ``options.delivery_dir`` only names a subfolder.
+    the output folder chosen on this PC, or ``settings.dub_delivery_dir`` when there is
+    none; ``options.delivery_dir`` only names a subfolder.
     """
-    root = settings.dub_delivery_dir
+    chosen = job.get("options", {}).get("output_dir")
+    root = Path(chosen) if chosen else settings.dub_delivery_dir
     if root is None:
         return None
     stem = Path(str(job.get("filename", "dub"))).stem

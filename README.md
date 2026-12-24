@@ -179,6 +179,8 @@ step that fails. Open your browser at **`http://127.0.0.1:8000`**.
 - `DUB_SEPARATION=0` skips splitting voices from music and effects; the dub track then holds only the new voices.
 - Songs are detected by ear and keep the original performance (`DUB_SONGS=dub` to change). **Keep** / **Dub** on a line in the
   review screen overrides one line.
+- The page saves each dub to an output folder, alongside the original, or in place of it. Replacing needs the full
+  duration and a file that passes its checks; the original goes to the Recycle Bin.
 - `DUB_VISUAL_SPEAKERS=0` turns off face tracking, which is meant for live action.
 
 ### Sending a video to a remote Dubline server

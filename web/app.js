@@ -1,27 +1,30 @@
 const $ = (selector) => document.querySelector(selector);
-const state = { files: [], sources: [], jobs: [], activeId: null, activeJob: null, polling: null, mediaDuration: null, cuePage: 1 };
+const state = { files: [], sources: [], picked: null, canBrowse: false, jobs: [], activeId: null, activeJob: null, polling: null, mediaDuration: null, cuePage: 1 };
 const videoExt = /\.(mkv|mp4|mov|avi|webm|m4v|ts|mts|m2ts|mpeg|mpg|wmv|mxf|vob|3gp)$/i;
 const audioExt = /\.(wav|flac|mp3|m4a|aac|ogg|opus|wma|aiff|aif)$/i;
 const subExt = /\.(srt|ass|ssa|vtt|sub|idx)$/i;
 const chunkSize = 16 * 1024 * 1024;
 
 document.addEventListener('DOMContentLoaded', () => {
-  bindUI(); loadSystem(); loadJobs();
+  bindUI(); loadSystem(); loadOutput(); loadJobs();
   state.polling = setInterval(loadJobs, 2500);
 });
 
 function bindUI() {
   const drop = $('#dropzone'), input = $('#files');
-  $('#chooseFiles').onclick = (event) => { event.stopPropagation(); input.click(); };
-  drop.onclick = () => input.click();
-  drop.onkeydown = (event) => { if (event.key === 'Enter' || event.key === ' ') input.click(); };
+  $('#chooseFiles').onclick = (event) => { event.stopPropagation(); chooseVideo(); };
+  drop.onclick = chooseVideo;
+  drop.onkeydown = (event) => { if (event.target === drop && (event.key === 'Enter' || event.key === ' ')) chooseVideo(); };
+  input.onclick = event => event.stopPropagation();
   input.onchange = () => selectFiles([...input.files]);
   for (const name of ['dragenter', 'dragover']) drop.addEventListener(name, event => { event.preventDefault(); drop.classList.add('dragging'); });
   for (const name of ['dragleave', 'drop']) drop.addEventListener(name, event => { event.preventDefault(); drop.classList.remove('dragging'); });
   drop.addEventListener('drop', event => selectFiles([...event.dataTransfer.files]));
-  $('#startDub').onclick = uploadAndStart;
-  $('#startLocal').onclick = startLocal;
-  $('#probeLocal').onclick = async () => { try { await probeLocal(); } catch (error) { toast(error.message); } };
+  $('#startDub').onclick = () => state.picked ? startPicked() : uploadAndStart();
+  $('#changeFolder').onclick = changeFolder;
+  document.querySelectorAll('input[name=outputMode]').forEach(input => input.onchange = () => {
+    localStorage.setItem('outputMode', outputMode() === 'alongside' ? 'alongside' : 'folder'); updateOutput();
+  });
   $('#fullRange').onclick = () => { $('#rangeStart').value = ''; $('#rangeEnd').value = ''; updateRangeCopy(); };
   $('#rangeStart').oninput = updateRangeCopy;
   $('#rangeEnd').oninput = updateRangeCopy;
@@ -58,12 +61,22 @@ function selectFiles(files) {
   if (!videos.length) return toast('Choose at least one video or audio programme.');
   state.files = accepted;
   state.sources = videos;
-  const video = videos[0], extras = accepted.filter(file => !videos.includes(file));
+  state.picked = null;
+  showSelection(videos, accepted.filter(file => !videos.includes(file)));
+  $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = ''; $('#subtitleTrack').innerHTML = '';
+  inspectBrowserDuration(videos[0]);
+}
+
+function showSelection(videos, extras) {
+  const video = videos[0];
   $('#selection').classList.remove('hidden');
   $('#selection').innerHTML = `<div class="file-icon">▶</div><div><strong>${videos.length === 1 ? escapeHtml(video.name) : `${videos.length} media files queued as separate jobs`}</strong><span>${formatBytes(videos.reduce((sum,item)=>sum+item.size,0))} · ${extras.length ? extras.map(x => escapeHtml(x.name)).join(', ') : 'Embedded subtitles will be checked'}</span></div><button aria-label="Clear selection">×</button>`;
-  $('#selection button').onclick = () => { state.files = []; state.sources=[]; $('#selection').classList.add('hidden'); $('#startDub').disabled = true; };
-  $('#startDub').disabled = false;
-  inspectBrowserDuration(video);
+  $('#selection button').onclick = () => {
+    state.files = []; state.sources = []; state.picked = null; state.mediaDuration = null;
+    $('#files').value = ''; $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = ''; $('#subtitleTrack').innerHTML = '';
+    $('#selection').classList.add('hidden'); $('#startDub').disabled = true; updateRangeCopy();
+  };
+  $('#startDub').disabled = false; updateOutput();
 }
 
 function options() {
@@ -74,10 +87,11 @@ function options() {
     range_start: parseClock($('#rangeStart').value), range_end: parseClock($('#rangeEnd').value),
     audio_stream_index: $('#audioTrack').value === '' ? null : Number($('#audioTrack').value), glossary,
     subtitle_stream_index: $('#subtitleTrack').value === '' ? null : Number($('#subtitleTrack').value),
-    allow_same_language: $('#allowSameLanguage').checked };
+    allow_same_language: $('#allowSameLanguage').checked, output_mode: outputMode() };
 }
 
 function validateRange() {
+  if (outputProblem()) throw new Error(outputProblem());
   const start = parseClock($('#rangeStart').value), end = parseClock($('#rangeEnd').value);
   if ($('#rangeStart').value.trim() && start === null) throw new Error('Enter the start as MM:SS or HH:MM:SS.');
   if ($('#rangeEnd').value.trim() && end === null) throw new Error('Enter the end as MM:SS or HH:MM:SS.');
@@ -116,27 +130,83 @@ async function uploadAndStart() {
   } catch (error) { toast(error.message); button.disabled = false; }
 }
 
-async function startLocal() {
-  const paths = $('#localPath').value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean);
-  if (!paths.length) return toast('Enter one or more full local media paths.');
+async function chooseVideo() {
+  if (!state.canBrowse) return $('#files').click();
   try {
-    await probeLocal(); validateRange();
-    let job;
-    for (const path of paths) {
-      const jobOptions = {...options()};
-      // The visible selector describes the first probed file.  Other files in a
-      // batch are independently auto-selected so stream indexes are never
-      // accidentally copied across unrelated containers.
-      if (paths.length > 1) { jobOptions.audio_stream_index = null; jobOptions.subtitle_stream_index = null; }
-      job = await api('/api/jobs/local', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({path, options:jobOptions})});
-    }
-    state.activeId = job.id; showJob(job); await loadJobs(); toast(`${paths.length} local job${paths.length === 1 ? '' : 's'} queued.`);
+    const picked = (await api('/api/pick', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({kind:'media'})})).files;
+    if (!picked.length) return;
+    const videos = picked.filter(file => !subExt.test(file.name)), subtitles = picked.filter(file => subExt.test(file.name));
+    // Subtitles in another folder can be picked separately, after the video.
+    if (videos.length) state.picked = {videos, subtitles};
+    else if (state.picked) state.picked.subtitles = subtitles;
+    else return toast('Choose the video first, then its subtitles.');
+    state.files = []; state.sources = [];
+    showSelection(state.picked.videos, state.picked.subtitles);
+    if (videos.length) await probePicked();
   } catch (error) { toast(error.message); }
 }
 
-async function probeLocal() {
-  const path = $('#localPath').value.split(/\r?\n/).map(value=>value.trim()).filter(Boolean)[0];
-  if (!path) throw new Error('Enter the full path to a local video.');
+function subtitlesFor(video, videos, subtitles) {
+  const stem = name => name.replace(/\.[^.]+$/,'').toLowerCase();
+  return videos.length === 1 ? subtitles : subtitles.filter(file => stem(file.name) === stem(video.name));
+}
+
+async function startPicked() {
+  const button = $('#startDub'); button.disabled = true;
+  try {
+    validateRange();
+    const {videos, subtitles} = state.picked; let job;
+    for (const video of videos) {
+      const jobOptions = {...options()};
+      // The track pickers describe the first file, so a batch chooses its tracks automatically.
+      if (videos.length > 1) { jobOptions.audio_stream_index = null; jobOptions.subtitle_stream_index = null; }
+      job = await api('/api/jobs/local', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
+        path:video.path, subtitles:subtitlesFor(video, videos, subtitles).map(file => file.path), options:jobOptions})});
+    }
+    state.activeId = job.id; showJob(job); await loadJobs(); toast(`${videos.length} job${videos.length === 1 ? '' : 's'} queued.`);
+  } catch (error) { toast(error.message); }
+  button.disabled = false;
+}
+
+async function loadOutput() {
+  try {
+    const output = await api('/api/output');
+    state.canBrowse = output.can_browse;
+    showFolder(output.folder);
+    $('#changeFolder').classList.toggle('hidden', !output.can_browse);
+  } catch { /* The system status line already reports a missing service. */ }
+  // Replacing is never remembered: it has to be chosen each time.
+  if (localStorage.getItem('outputMode') === 'alongside') $('input[name=outputMode][value=alongside]').checked = true;
+  updateOutput();
+}
+
+function showFolder(folder) { $('#outputFolder').innerHTML = escapeHtml(folder).replace(/[\\/]/g, '$&<wbr>'); }
+
+async function changeFolder(event) {
+  event.preventDefault();
+  try {
+    const {folder} = await api('/api/pick', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({kind:'folder'})});
+    showFolder(folder);
+  } catch (error) { toast(error.message); }
+}
+
+function outputMode() { return $('input[name=outputMode]:checked').value; }
+
+function outputProblem() {
+  const mode = outputMode();
+  if (mode !== 'folder' && state.sources.length) return 'Your browser hides where dropped files came from. Use “Choose a video” for this option, or save to the output folder.';
+  if (mode !== 'folder' && !state.canBrowse) return 'This option only works in a browser on the PC that runs Dubline.';
+  if (mode === 'replace' && ($('#rangeStart').value.trim() || $('#rangeEnd').value.trim())) return 'Replacing needs the full duration, because a section would lose the rest of the video.';
+  return '';
+}
+
+function updateOutput() {
+  const problem = outputProblem();
+  $('#outputNote').textContent = problem; $('#outputNote').classList.toggle('hidden', !problem);
+}
+
+async function probePicked() {
+  const {path} = state.picked.videos[0];
   const info = await api('/api/media/probe', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({path})});
   state.mediaDuration = Number(info.duration);
   const tracks = info.audio_streams || [], select = $('#audioTrack');
@@ -163,6 +233,7 @@ function inspectBrowserDuration(file) {
 }
 
 function updateRangeCopy() {
+  updateOutput();
   const start = parseClock($('#rangeStart').value), end = parseClock($('#rangeEnd').value);
   if (start !== null || end !== null) {
     const finish = end !== null ? formatCueTime(end) : (state.mediaDuration ? formatCueTime(state.mediaDuration) : 'end');
@@ -286,6 +357,7 @@ function renderJob(job) {
     $('#resultTitle').textContent = (deliveryFailed || cueReview) ? 'Review the flagged evidence before release.' : 'Every automatic check passed.';
     $('#outputSize').textContent = `${formatBytes(job.output_size)} Matroska video · ${job.qc?.flagged_count || 0} flagged line(s) · ${(job.qc?.failures || []).length} delivery issue(s)`;
   }
+  $('#savedTo').textContent = job.delivery_error ? `Not saved: ${job.delivery_error}` : (job.delivered_to ? `Saved to ${job.delivered_to}` : '');
   if (failed) $('#errorText').textContent = job.error || 'An unknown error occurred.';
 }
 

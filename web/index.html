@@ -52,6 +52,13 @@
             <option value="Spanish">Spanish</option><option value="Italian">Italian</option><option value="Portuguese">Portuguese</option>
             <option value="Japanese">Japanese</option><option value="Korean">Korean</option><option value="Russian">Russian</option>
           </select></label><small>English, Spanish, Japanese and Chinese use IndexTTS-2.5; other languages are voiced by Qwen3-TTS.</small></div>
+          <fieldset class="output-card" id="outputCard">
+            <legend>Save the finished video</legend>
+            <label><input type="radio" name="outputMode" value="folder" checked><span><strong>Output folder</strong><small><span id="outputFolder">…</span> <a href="#" id="changeFolder" class="hidden">change</a></small></span></label>
+            <label><input type="radio" name="outputMode" value="alongside"><span><strong>Alongside original</strong><small>Next to the video you chose, with its subtitle files</small></span></label>
+            <label><input type="radio" name="outputMode" value="replace"><span><strong>Replace original</strong><small>The original goes to the Recycle Bin once the new file passes its checks</small></span></label>
+            <p id="outputNote" class="hidden"></p>
+          </fieldset>
           <details class="release-controls">
             <summary>Review and pronunciation controls</summary>
             <div class="control-grid">
@@ -64,10 +71,6 @@
             <p><span>✓</span> One automatic pass · safe to leave unattended</p>
             <button class="primary" id="startDub" disabled>Dub the complete video <b>→</b></button>
           </div>
-          <details class="local-source">
-            <summary>Very large file? Use its path without making a second copy</summary>
-            <div><textarea id="localPath" rows="2" placeholder="C:\Films\feature-film.mkv&#10;C:\Films\second-film.mxf" aria-label="Full local film path"></textarea><button id="probeLocal" class="ghost">Check first</button><button id="startLocal" class="secondary">Dub file(s)</button></div>
-          </details>
         </div>
       </section>
 
@@ -96,7 +99,7 @@
         </div>
 
         <div class="result-banner hidden" id="resultBanner">
-          <div class="result-icon" id="resultIcon">✓</div><div><p id="resultLabel">ENGLISH DUB READY</p><h2 id="resultTitle">Automatic checks complete.</h2><span id="outputSize"></span></div>
+          <div class="result-icon" id="resultIcon">✓</div><div><p id="resultLabel">ENGLISH DUB READY</p><h2 id="resultTitle">Automatic checks complete.</h2><span id="outputSize"></span><span id="savedTo"></span></div>
           <a class="secondary" id="qcButton">QC report</a><a class="primary" id="downloadButton">Download .mkv <b>↓</b></a>
           <details class="export-menu"><summary>More exports</summary><div><a id="srtExport">SRT</a><a id="pinyinExport" class="hidden">SRT · Pinyin</a><a id="studyExport" class="hidden">SRT · Pinyin + original</a><a id="csvExport">CSV</a><a id="edlExport">EDL</a><a id="clipsExport">Audio package</a><a id="mixExport">Mix FLAC</a><a id="dialogueExport">Dialogue FLAC</a></div></details>
         </div>

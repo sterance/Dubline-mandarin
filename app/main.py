@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.services import output as saving
 from app.services.languages import SUPPORTED_TARGETS, normalize_language
 from app.services.pipeline import PipelineWorker, inspect_system
 from app.services.subtitles import audio_streams, media_duration, probe_media, subtitle_streams
@@ -47,11 +48,16 @@ class JobCreate(BaseModel):
 
 class LocalJobCreate(BaseModel):
     path: str
+    subtitles: list[str] = Field(default_factory=list, max_length=20)
     options: dict = Field(default_factory=dict)
 
 
 class MediaProbeRequest(BaseModel):
     path: str
+
+
+class PickRequest(BaseModel):
+    kind: Literal["media", "folder"]
 
 
 class MediaTrackSelection(BaseModel):
@@ -84,6 +90,7 @@ def public_job(job: dict) -> dict:
     result = copy.deepcopy(job)
     result.pop("input_path", None)
     result.pop("folder", None)
+    result.pop("original_fingerprint", None)
     for upload in result.get("uploads", []):
         upload.pop("path", None)
     return result
@@ -156,6 +163,58 @@ async def list_jobs():
     return [public_job(item) for item in store.list_summaries(limit=50)]
 
 
+def on_this_pc(request: Request) -> bool:
+    return os.name == "nt" and bool(request.client) and request.client.host in {"127.0.0.1", "::1"}
+
+
+@app.get("/api/output")
+async def output_settings(request: Request):
+    return {"folder": str(saving.output_folder()), "can_browse": on_this_pc(request)}
+
+
+@app.post("/api/pick")
+def pick_files(spec: PickRequest, request: Request):
+    """Open a file window on this PC. Unlike the browser's own, it says where the files are."""
+    if not on_this_pc(request):
+        raise HTTPException(403, "Files can only be picked from a browser on the PC that runs Dubline")
+    try:
+        chosen = saving.ask(spec.kind, saving.output_folder() if spec.kind == "folder" else None)
+        if spec.kind == "folder":
+            folder = saving.set_output_folder(Path(chosen[0])) if chosen else saving.output_folder()
+            return {"folder": str(folder)}
+    except saving.CannotSave as exc:
+        raise HTTPException(409, str(exc)) from exc
+    paths = [Path(item) for item in chosen]
+    return {"files": [{"path": str(path), "name": path.name, "size": path.stat().st_size} for path in paths if path.is_file()]}
+
+
+def check_output(options: dict, source: Path | None) -> None:
+    """Refuse a destination that cannot work before the processing starts."""
+    mode = options.get("output_mode")
+    if mode in {"alongside", "replace"} and source is None:
+        raise HTTPException(400, "Dropped files hide where they came from. Use Choose a video to save beside or replace the original")
+    if mode == "replace":
+        if options.get("range_start") or options.get("range_end") is not None:
+            raise HTTPException(400, "Replacing the original needs the full duration; a section would lose the rest of the video")
+        try:
+            streams = probe_media(source).get("streams", [])
+        except subprocess.CalledProcessError as exc:
+            raise HTTPException(400, "That file is not readable media") from exc
+        if not any(item.get("codec_type") == "video" for item in streams):
+            raise HTTPException(400, "Only a video can be replaced; save an audio file beside the original instead")
+    if mode:
+        try:
+            saving.check_writable(Path(options["output_dir"]) if mode == "folder" else source.parent)
+        except saving.CannotSave as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+
+def require_original(job: dict) -> None:
+    """Redoing part of a job needs the file it was made from."""
+    if job.get("replaced_original") and not saving.original_is_unchanged(job):
+        raise HTTPException(409, f"This dub replaced its original. To change it, restore {Path(job['input_path']).name} from the Recycle Bin first")
+
+
 @app.post("/api/media/probe")
 async def probe_local_media(spec: MediaProbeRequest):
     source = Path(spec.path).expanduser().resolve()
@@ -183,6 +242,7 @@ async def create_job(spec: JobCreate):
         raise HTTPException(507, f"Upload needs approximately {required / 1024 ** 3:.1f} GB of free working space, "
                                  f"but only {free / 1024 ** 3:.1f} GB is available")
     options = normalized_options(spec.options)
+    check_output(options, None)
     job_id = uuid.uuid4().hex[:12]
     folder = DATA / "jobs" / job_id
     upload_dir = folder / "uploads"
@@ -312,17 +372,21 @@ async def create_local_job(spec: LocalJobCreate):
     if not source.is_file():
         raise HTTPException(404, "That local video file was not found")
     options = normalized_options(spec.options)
+    check_output(options, source)
+    chosen = [Path(item).expanduser().resolve() for item in spec.subtitles]
+    if any(not item.is_file() or item.suffix.lower() not in {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"} for item in chosen):
+        raise HTTPException(400, "One of the chosen subtitle files could not be read")
     job_id = uuid.uuid4().hex[:12]
     folder = DATA / "jobs" / job_id
     folder.mkdir(parents=True)
-    sidecars = []
-    for suffix in (".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"):
+    sidecars = [str(item) for item in chosen]
+    for suffix in () if chosen else (".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"):
         candidate = source.with_suffix(suffix)
         if candidate.exists():
             sidecars.append(str(candidate))
     job = store.create({
         "id": job_id, "filename": source.name, "folder": str(folder), "input_path": str(source),
-        "status": "queued", "stage": "Waiting for GPU worker", "progress": 0,
+        "original_fingerprint": saving.fingerprint(source), "status": "queued", "stage": "Waiting for GPU worker", "progress": 0,
         "uploads": [], "sidecars": sidecars, "options": options,
         "cues": [], "logs": ["Local source added without copying"],
     })
@@ -338,6 +402,7 @@ async def control_job(job_id: str, action: Literal["pause", "resume", "cancel"])
         if action == "resume":
             if job["status"] not in {"paused", "error"}:
                 raise HTTPException(409, "Only paused or failed jobs can be resumed")
+            require_original(job)
             job = store.update(job_id, status="queued", stage="Waiting to resume", error=None,
                                analysis_approved=True if job.get("stage") == "Translation ready for approval" else job.get("analysis_approved"))
             should_submit = True
@@ -380,6 +445,7 @@ async def get_job(job_id: str):
 @app.patch("/api/jobs/{job_id}/cues/{cue_id}")
 async def edit_cue(job_id: str, cue_id: int, change: CueUpdate):
     job = store.get_or_404(job_id)
+    require_original(job)
     if job.get("status") in {"processing", "queued", "uploading"}:
         raise HTTPException(409, "Pause the job before editing a line")
     cues = list(job.get("cues", []))
@@ -430,6 +496,7 @@ async def edit_cue(job_id: str, cue_id: int, change: CueUpdate):
 @app.post("/api/jobs/{job_id}/cues/{cue_id}/split")
 async def split_cue(job_id: str, cue_id: int, change: CueSplit):
     job = store.get_or_404(job_id)
+    require_original(job)
     if job.get("status") != "paused":
         raise HTTPException(409, "Pause the job before changing cue structure")
     cues = list(job.get("cues", []))
@@ -455,6 +522,7 @@ async def split_cue(job_id: str, cue_id: int, change: CueSplit):
 @app.post("/api/jobs/{job_id}/cues/{cue_id}/merge-next")
 async def merge_cue(job_id: str, cue_id: int):
     job = store.get_or_404(job_id)
+    require_original(job)
     if job.get("status") != "paused":
         raise HTTPException(409, "Pause the job before changing cue structure")
     cues = list(job.get("cues", []))
@@ -494,6 +562,7 @@ async def list_cue_takes(job_id: str, cue_id: int):
 @app.post("/api/jobs/{job_id}/cues/{cue_id}/takes/{take_id}/restore")
 async def restore_cue_take(job_id: str, cue_id: int, take_id: str):
     job = store.get_or_404(job_id)
+    require_original(job)
     if job.get("status") not in {"paused", "error", "complete", "needs_review"}:
         raise HTTPException(409, "Pause the job before restoring a prior take")
     cues = list(job.get("cues", []))
@@ -522,6 +591,7 @@ async def restore_cue_take(job_id: str, cue_id: int, take_id: str):
 @app.post("/api/jobs/{job_id}/cues/{cue_id}/regenerate")
 async def regenerate_cue(job_id: str, cue_id: int):
     job = store.get_or_404(job_id)
+    require_original(job)
     if job.get("status") not in {"paused", "error", "complete", "needs_review"}:
         raise HTTPException(409, "Pause the job before regenerating a line")
     cues = list(job.get("cues", []))
@@ -617,6 +687,9 @@ def normalized_options(values: dict) -> dict:
                      glossary_values.items() if str(key).strip() and str(value).strip()},
         "allow_same_language": bool(values.get("allow_same_language")),
         "delivery_dir": delivery_subdir(values.get("delivery_dir")),
+        # Set by the page. API clients that leave it out keep the DUB_DELIVERY_DIR behaviour.
+        "output_mode": values.get("output_mode") if values.get("output_mode") in saving.MODES else None,
+        "output_dir": str(saving.output_folder()) if values.get("output_mode") == "folder" else None,
         # Evaluation-only: reuse a finished job's upstream artifacts so an experiment re-runs
         # just the stages under test (see docs/experiments; ignored unless a job id is given).
         "seed_from_job": (re.sub(r"[^0-9a-f]", "", str(values.get("seed_from_job")).lower())[:32]
