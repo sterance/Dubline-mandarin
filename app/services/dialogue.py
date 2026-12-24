@@ -5,6 +5,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from app.config import settings
+
 
 def build_adaptive_dialogue(primary: Path, recovery: Path, cues: list[dict], output: Path,
                             padding: float = 0.18, roformer: Path | None = None) -> dict:
@@ -100,7 +102,8 @@ def rms(samples: np.ndarray) -> float:
 
 def analyze_performance(audio: Path, cues: list[dict], spatial_audio: Path | None = None) -> None:
     """Measure source energy, pauses, pitch, and stereo position for performance/mix matching."""
-    import librosa
+    if settings.dub_measure_pitch:
+        import librosa
 
     spatial_path = spatial_audio if spatial_audio and spatial_audio.is_file() else audio
     with sf.SoundFile(audio) as reader, sf.SoundFile(spatial_path) as spatial_reader:
@@ -137,7 +140,7 @@ def analyze_performance(audio: Path, cues: list[dict], spatial_audio: Path | Non
             else:
                 pan = 0.0
             pitch = 0.0
-            if len(mono) >= rate // 3 and source_rms > 2e-4:
+            if settings.dub_measure_pitch and len(mono) >= rate // 3 and source_rms > 2e-4:
                 try:
                     track = librosa.yin(mono, fmin=65, fmax=500, sr=rate,
                                         frame_length=min(2048, max(512, 2 ** int(np.log2(len(mono))))))

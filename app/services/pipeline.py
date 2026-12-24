@@ -24,6 +24,7 @@ from app.services.languages import iso1, iso2, language as language_info, primar
 from app.services.language_id import FORCE_LANGUAGE_CONFIDENCE, detect_language, same_language
 from app.services.asr import transcribe_aligned
 from app.services.adapter import adapt_dialogue
+from app.services.early_translation import EarlyTranslation, merge_by_sentence
 from app.services.dialogue import analyze_performance, build_adaptive_dialogue, is_nonverbal_filler, measure_dialogue_leakage, merge_into_utterances
 from app.services.diarization import assign_diarized_speakers, diarize
 from app.services.qc import DUB_TRACK_MARKER, backtranscribe_lines, evaluate_media_qc, inspect_cues, media_qc, write_report
@@ -35,7 +36,8 @@ from app.services.subtitles import (
     parse_srt, probe_media, subtitle_streams,
     write_srt,
 )
-from app.services.tts import analyze_context_emotions, synthesize_qwen_fallback, synthesize_voice_lines
+from app.services.tts import (analyze_context_emotions, discard_voice_worker, prepare_voice_worker, synthesize_qwen_fallback,
+                              synthesize_voice_lines)
 from app.services.translation_qc import validate_translations
 from app.services.subprocess_control import controlled_lines, terminate_process
 from app.store import JobStore
@@ -253,14 +255,14 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
 
     def checkpoint() -> None:
         with profiler.overhead("checking for pause or cancel"):
-            current = store.get(job_id) or {}
-        action = current.get("control")
+            action = store.control(job_id)
         if action == "pause":
             raise PipelinePause()
         if action == "cancel":
             raise PipelineCancel()
 
     _run_context.checkpoint = checkpoint
+    early: EarlyTranslation | None = None
     profiler.start(job)
     try:
         checkpoint()
@@ -379,14 +381,21 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         for warning in audio_warnings:
             log(f"Audio-track warning: {warning}")
 
-        update(2.5, "Identifying the spoken language")
-        with gpu_stage(folder, "Whisper language identification", checkpoint, minimum_free_mb=2500):
-            detection = detect_language(source, int(working_audio["index"]), duration, folder, checkpoint,
-                                        options.get("whisper_model"))
+        if settings.dub_detect_language:
+            update(2.5, "Identifying the spoken language")
+            with gpu_stage(folder, "Whisper language identification", checkpoint, minimum_free_mb=2500):
+                detection = detect_language(source, int(working_audio["index"]), duration, folder, checkpoint,
+                                            options.get("whisper_model"))
+        else:
+            chosen = str(options.get("source_language") or "auto")
+            chosen = "English" if chosen.lower() == "auto" else chosen
+            detection = {"code": iso1(chosen), "language": chosen, "confidence": 1.0, "candidates": [], "samples": [],
+                         "assumed": True}
         store.update(job_id, detected_language=detection)
         runner_up = next((item for item in detection.get("candidates", [])
                           if item.get("code") != detection.get("code")), None)
-        log(f"Detected spoken language: {detection['language']} ({detection['confidence']:.0%} over "
+        log(f"Spoken language taken as {detection['language']} without listening" if detection.get("assumed") else
+            f"Detected spoken language: {detection['language']} ({detection['confidence']:.0%} over "
             f"{len(detection.get('samples', []))} sample(s))"
             + (f"; runner-up {runner_up['language']} ({runner_up['confidence']:.0%})" if runner_up else ""))
         target_language = str(options.get("target_language", "English"))
@@ -405,6 +414,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             options["source_language"] = detection["language"]
             log(f"Transcription language locked to {detection['language']} from the pre-flight identification")
 
+        if settings.dub_preload_voice and voice_engine == "indextts" and not (folder / "generated").exists():
+            prepare_voice_worker()
         fingerprint = media_fingerprint(original_source, folder)
         store.update(job_id, media_fingerprint=fingerprint)
         # Reproducibility record: the seed and the sampling knobs that make a run repeatable.
@@ -584,7 +595,17 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                     {"HTDemucs recovery": folder / "recovery-vocals.flac", "MelBand-RoFormer recovery": folder / "roformer-vocals.flac"})
                 log(f"Adaptive background: rebuilt the bed under {replaced} recovered line(s)")
             background_stem = adaptive_bed
-        if any("source_performance" not in cue for cue in cues):
+        def translate(lines: list[dict], report: Callable, check: Callable) -> list[dict]:
+            return adapt_dialogue(lines, folder, report, check, target_language=target_language)
+
+        if settings.dub_early_translation and any("speaker_id" not in cue for cue in cues):
+            if not all(cue.get("utterance") for cue in cues):
+                cues = merge_by_sentence(cues)
+                cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
+            if any("adaptation_confidence" not in cue for cue in cues):
+                early = EarlyTranslation(translate, cues, checkpoint)
+        # Lines still to be merged are measured afterwards, as whole utterances.
+        if all(cue.get("utterance") for cue in cues) and any("source_performance" not in cue for cue in cues):
             update(34.8, "Measuring source rhythm, pitch, pauses, and position")
             # Measure the same per-cue source selected by the confidence gate.  The
             # pristine cinematic stem can be silent for distant/PA dialogue that was
@@ -696,16 +717,22 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             preserved = sum(1 for cue in cues if cue.get("nonverbal_filler"))
             log(f"Grouped {fragments} ASR fragment(s) into {len(cues)} utterance(s) for translation and voicing"
                 + (f"; {preserved} sung line(s), shout(s) or hesitation(s) keep the original performance" if preserved else ""))
+        if early:
+            update(37.2, "Translating")
+            early.finish(cues, checkpoint, lambda value, index: update(37.2 + value * 0.7,
+                f"Translating line {index + 1} of {len(cues)}"))
+            cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
+            store.update(job_id, cues=cues)
         if any("adaptation_confidence" not in cue for cue in cues):
             update(37.2, "Adapting dialogue for meaning, timing, and natural speech")
             cues = adapt_dialogue(
                 cues, folder,
                 lambda value, index: update(37.2 + value * 0.7,
-                    f"Adapting difficult line {index + 1} of {len(cues)}"), checkpoint,
+                    f"{'Adapting difficult' if settings.dub_fit_wording else 'Translating'} line {index + 1} of {len(cues)}"), checkpoint,
                 target_language=target_language,
             )
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
-        if any("translation_qc" not in cue for cue in cues):
+        if settings.dub_check_translation and any("translation_qc" not in cue for cue in cues):
             update(37.8, "Independently checking translation accuracy")
             cues = validate_translations(
                 cues, folder,
@@ -715,7 +742,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             )
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
         emotion_mode = options.get("emotion_mode", "auto")
-        unread = lines_needing_emotion(cues, emotion_mode)
+        unread = lines_needing_emotion(cues, emotion_mode) if settings.dub_text_emotion else []
         if unread:
             update(38, "Reading emotion from each scene")
             with gpu_stage(folder, "IndexTTS context emotion analysis", checkpoint):
@@ -732,7 +759,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         if unread or any("emotion_vector" not in cue for cue in cues):
             for cue in cues:
                 if "emotion_vector" not in cue:
-                    cue["emotion"], cue["emotion_vector"] = "source performance", None
+                    cue["emotion"] = "source performance" if settings.dub_line_emotion else "character voice"
+                    cue["emotion_vector"] = None
             log(f"Read the emotion of {len(unread)} line(s) from the text; the others follow the original performance")
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -796,7 +824,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             # Preserve the tentative cluster for reporting and later full-film
             # reconciliation, but synthesize from this cue's own source voice.
             reference = (speaker_references.get(int(cue.get("speaker_id", 0)))
-                         if float(cue.get("speaker_confidence", 0.0)) >= 0.62 else None)
+                         if float(cue.get("speaker_confidence", 0.0)) >= 0.62 or settings.dub_tentative_voices else None)
             reference_text = ""
             if reference is None:
                 reference = fallback_refs / f"{line_number:06d}.wav"
@@ -815,10 +843,11 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             cue["target_seconds"] = round(target, 3)
             if not reference.exists():
                 make_reference(reference_audio, cue, reference, duration)
-            source_performance_ok = follows_source_performance(cue, target, emotion_mode)
+            source_performance_ok = settings.dub_line_emotion and follows_source_performance(cue, target, emotion_mode)
             if source_performance_ok and not emotion_reference.exists():
                 make_reference(reference_audio, cue, emotion_reference, duration, minimum=0.5, padding=0.15)
-            cue["performance_source"] = "source performance" if source_performance_ok else "scene context"
+            cue["performance_source"] = ("source performance" if source_performance_ok
+                                         else "scene context" if cue.get("emotion_vector") else "character voice")
             spoken_text = apply_glossary(cue["english"])
             cue["spoken_text"] = spoken_text
             source_runs = word_runs(cue, cue_start=float(cue["start"])) if settings.dub_place_on_source_runs else None
@@ -836,7 +865,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         def voice_progress(event: dict) -> None:
             value = float(event["progress"])
             completed_index = int(event["cue_index"] if "cue_index" in event else event["index"])
-            for cue_index in range(completed_index + 1):
+            # Lines voiced in groups finish out of order.
+            for cue_index in ([completed_index] if settings.dub_voice_batch > 1 else range(completed_index + 1)):
                 cues[cue_index]["status"] = "voiced"
                 cues[cue_index]["audio"] = f"{cue_index + 1:06d}.wav"
             cues[completed_index]["qc"] = {
@@ -888,7 +918,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             and abs(float(cue.get("qc", {}).get("stretch_percent") or 0.0))
             > (5.0 if cue.get("mouth_visible") else 8.0)
         ]
-        if timing_failures:
+        if timing_failures and settings.dub_rewrite_misfits:
             update(80.2, f"Rewriting {len(timing_failures)} line(s) that failed timing QC")
             failure_set = set(timing_failures)
             for index, cue in enumerate(cues):
@@ -1068,17 +1098,18 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             synthesize(fuller_items, "length retries", fuller_progress)
             persist_cues(force=True)
 
-        update(80.9, "Checking generated words against the intended dialogue")
-        with gpu_stage(folder, "Whisper spoken-word QC", checkpoint):
-            backtranscribe_lines(
-                cues, fitted, folder,
-                lambda value, index: update(80.9 + value * 0.1,
-                    f"Verifying spoken words · line {index + 1} of {total}"), checkpoint,
-                language_code=iso1(target_language),
-            )
+        if settings.dub_check_words:
+            update(80.9, "Checking generated words against the intended dialogue")
+            with gpu_stage(folder, "Whisper spoken-word QC", checkpoint):
+                backtranscribe_lines(
+                    cues, fitted, folder,
+                    lambda value, index: update(80.9 + value * 0.1,
+                        f"Verifying spoken words · line {index + 1} of {total}"), checkpoint,
+                    language_code=iso1(target_language),
+                )
         word_failures = [
             index for index, cue in enumerate(cues)
-            if not cue.get("nonverbal_filler")
+            if settings.dub_check_words and not cue.get("nonverbal_filler")
             and float(cue.get("qc", {}).get("word_similarity") or 0.0) < 0.58
         ]
         if word_failures:
@@ -1121,13 +1152,14 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 )
         # Measure identity before deciding whether the secondary engine is useful;
         # fallback is not limited to pronunciation failures.
-        score_speaker_similarity(cues, fitted, speaker_references)
+        if settings.dub_check_voices:
+            score_speaker_similarity(cues, fitted, speaker_references)
         fallback_failures = [
             index for index, cue in enumerate(cues)
-            if not cue.get("nonverbal_filler")
-            and ((float(cue.get("qc", {}).get("word_similarity") or 0.0) < .8
+            if settings.dub_second_engine and not cue.get("nonverbal_filler")
+            and ((settings.dub_check_words and float(cue.get("qc", {}).get("word_similarity") or 0.0) < .8
                  and int(cue.get("qc", {}).get("tts_attempts", 1)) >= 2)
-                or (float(cue.get("qc", {}).get("speaker_similarity") or 0.0) < .55
+                or (settings.dub_check_voices and float(cue.get("qc", {}).get("speaker_similarity") or 0.0) < .55
                     and float(cue.get("qc", {}).get("active_duration", 0.0)) >= .8))
         ]
         if fallback_failures and voice_engine == "qwen-tts":
@@ -1187,12 +1219,15 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                         cues[index]["qc"] = alternate
                         cues[index]["qc"]["tts_engine"] = "Qwen3-TTS 1.7B Base fallback"
                         cues[index]["qc"]["engine_selection_margin"] = round(alternate_score - current_score, 3)
-        update(81.5, "Checking voice identity against each character")
-        score_speaker_similarity(cues, fitted, speaker_references)
+        if settings.dub_check_voices:
+            update(81.5, "Checking voice identity against each character")
+            score_speaker_similarity(cues, fitted, speaker_references)
         checkpoint()
-        matched = folder / "acoustically-matched"
-        update(82, "Matching dialogue tone, distance, and room sound")
-        match_acoustics(cues, fitted, matched, reference_audio)
+        matched = fitted
+        if settings.dub_match_tone:
+            matched = folder / "acoustically-matched"
+            update(82, "Matching dialogue tone, distance, and room sound")
+            match_acoustics(cues, fitted, matched, reference_audio)
         update(82.6, "Running automatic line quality checks")
         cue_qc = inspect_cues(cues, matched)
         cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -1243,6 +1278,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         update(98, "Verifying the finished film and writing its QC report")
         final_qc = media_qc(
             output, duration, source, checkpoint, expected_language=iso2(target_language),
+            measure_loudness=settings.dub_measure_loudness,
         )
         final_qc["mastering"] = mastering
         final_qc["visual_lipsync"] = lipsync_summary
@@ -1302,6 +1338,9 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         log(f"Pipeline stopped: {type(exc).__name__}: {exc}")
     finally:
         _run_context.checkpoint = None
+        if early:
+            early.stop()
+        discard_voice_worker()
         try:
             performance_log = profiler.finish(store.get(job_id))
             if performance_log:
@@ -1413,8 +1452,8 @@ def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dic
 
     def timed_cards(cards: list[dict]) -> tuple[list[dict], list[list[dict]] | None]:
         section = [card for card in trim_to_section(cards, origin, finish) if float(card["start"]) < duration]
-        if not section:
-            return [], None
+        if not section or not settings.dub_align_subtitles:
+            return section, None
         try:
             return section, subtitle_script.align_cards(section, audio, duration, folder, "English", checkpoint)
         except RuntimeError as exc:
@@ -2246,6 +2285,9 @@ def loudnorm_measure(path: Path, target: float, lra: float) -> dict:
 
 def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> dict:
     """Apply an explicit delivery preset rather than merely reporting loudness."""
+    if not settings.dub_measure_loudness:
+        premaster.replace(output)                # each line already matches the original's level
+        return {"preset": "not measured", "target": None}
     if preset == "preserve":
         shutil.copyfile(premaster, output)
         premaster.unlink(missing_ok=True)
@@ -2412,6 +2454,9 @@ def write_exports(folder: Path, cues: list[dict], dialogue_dir: Path, duration: 
         for cue in cues:
             writer.writerow({key: "; ".join(cue.get(key, [])) if isinstance(cue.get(key), list)
                              else cue.get(key, "") for key in fields})
+    if not settings.dub_extra_exports:
+        return {"srt": str(srt), **study_files, "csv": str(csv_path), "speaker_stems": {},
+                "mix": str(folder / "english-mix.flac"), "dialogue": str(folder / "english-dialogue.flac")}
     edl = export_dir / "dub-cues.edl"
     def tc(seconds: float) -> str:
         frames = max(0, round(seconds * 24)); hours, frames = divmod(frames, 24 * 3600)

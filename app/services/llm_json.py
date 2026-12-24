@@ -42,7 +42,7 @@ def ask_json(llm, prompt: str, schema: dict, *, max_tokens: int = 900, temperatu
             response_format={"type": "json_object", "schema": schema},
             temperature=temperature, top_p=top_p, max_tokens=budget,
         )
-        _count(purpose, response, time.perf_counter() - began, attempt)
+        count_request(purpose, response, time.perf_counter() - began, attempt)
         choice = response["choices"][0]
         content = str(choice["message"]["content"] or "")
         try:
@@ -55,7 +55,7 @@ def ask_json(llm, prompt: str, schema: dict, *, max_tokens: int = 900, temperatu
     raise StructuredOutputError(f"model output did not complete under the schema: {last_error}")
 
 
-def _count(purpose: str, response: dict, seconds: float, attempt: int) -> None:
+def count_request(purpose: str, response: dict, seconds: float, attempt: int = 0) -> None:
     usage = response.get("usage") or {}
     row = REQUESTS.setdefault(purpose, {"calls": 0, "retries": 0, "seconds": 0.0, "tokens_in": 0, "tokens_out": 0})
     row["calls"] += 1; row["retries"] += attempt > 0; row["seconds"] = round(row["seconds"] + seconds, 3)

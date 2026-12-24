@@ -31,6 +31,12 @@ SAMPLE_SECONDS = 2
 SAVE_EVERY = 60.0
 # Named one by one so that a credential in the settings can never reach a log.
 RECORDED_SETTINGS = (
+    "dub_detect_language", "dub_align_subtitles", "dub_early_translation", "dub_plain_translation", "dub_fit_wording",
+    "dub_rewrite_misfits", "dub_check_translation", "dub_text_emotion", "dub_line_emotion", "dub_tentative_voices",
+    "dub_preload_voice", "dub_voice_batch", "dub_voice_beams", "dub_voice_steps", "dub_voice_guidance",
+    "dub_voice_reference_seconds", "dub_voice_half_precision", "dub_voice_retry", "dub_check_words", "dub_check_voices",
+    "dub_second_engine", "dub_measure_pitch", "dub_match_tone", "dub_measure_loudness", "dub_extra_exports",
+    "dub_gpu_stage_cooldown_seconds", "translation_temperature",
     "dub_separation", "dub_visual_speakers", "dub_diarization_device", "dub_diarization_batch_size",
     "dub_llama_gpu_layers", "translation_per_line", "dub_measure_all_takes",
     "dub_select_by_measured_duration", "dub_lengthen_short_takes", "dub_gpu_line_cooldown_seconds",

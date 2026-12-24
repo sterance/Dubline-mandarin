@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     pyannote_model: Path = Path("vendor/pyannote-community-1")
     pyannote_runtime: Path = Path("vendor/pyannote-env")
     dub_diarization_device: Literal["cpu", "cuda"] = "cuda"
-    dub_diarization_batch_size: int = Field(default=4, ge=1, le=8)
+    dub_diarization_batch_size: int = Field(default=4, ge=1, le=32)
     dub_diarization_cpu_threads: int = Field(default=8, ge=1, le=12)
     opencv_face_model_dir: Path = Path("vendor/opencv-face")
     # Split voices from music and effects. Off = the dub track holds only the new voices: no music,
@@ -182,7 +182,37 @@ class Settings(BaseSettings):
     latentsync_repo: Path = Path("vendor/LatentSync")
     latentsync_runtime: Path = Path("vendor/latentsync-env")
 
+    # --- speed switches -------------------------------------------------------
+    # Each trades quality or checking for time and can be changed on its own. The defaults are
+    # the careful behaviour; .env.turbo turns every one of them to its fastest value.
+    dub_detect_language: bool = True          # off: trust the chosen source language, or English
+    dub_align_subtitles: bool = True          # off: lines keep the subtitle file's own times
+    dub_early_translation: bool = False       # translate while speakers are being identified
+    dub_plain_translation: bool = False       # one short plain-text request per line, already sized to its time
+    dub_fit_wording: bool = True              # write and score several versions of lines that do not fit
+    dub_rewrite_misfits: bool = True          # rewrite and re-voice lines whose take does not fit
+    dub_check_translation: bool = True        # second language model judges every line
+    dub_text_emotion: bool = True             # read emotion from the text where the audio cannot supply it
+    dub_line_emotion: bool = True             # copy each line's own delivery; off: one tone per character
+    dub_tentative_voices: bool = False        # use the likely character's voice even when unsure
+    dub_preload_voice: bool = False           # start loading the voice program while translating
+    dub_voice_batch: int = Field(default=1, ge=1, le=32)            # Mandarin lines voiced together
+    dub_voice_beams: int = Field(default=3, ge=1, le=5)
+    dub_voice_steps: int = Field(default=25, ge=2, le=50)           # sound refinement steps
+    dub_voice_guidance: float = Field(default=0.7, ge=0, le=2)      # 0 halves the refinement work
+    dub_voice_reference_seconds: float = Field(default=15, ge=2, le=15)
+    dub_voice_half_precision: bool = False
+    dub_voice_retry: bool = True              # second take when the first is too long
+    dub_check_words: bool = True              # listen to every take, redo the wrong ones
+    dub_check_voices: bool = True             # compare every take with its character's voice
+    dub_second_engine: bool = True            # try Qwen3-TTS on lines that stay difficult
+    dub_measure_pitch: bool = True
+    dub_match_tone: bool = True               # match each line's tone and room to the original
+    dub_measure_loudness: bool = True         # measured mastering and a final loudness check
+    dub_extra_exports: bool = True            # edit list, line clips and one track per speaker
+
     # --- GPU pacing between isolated inference calls ------------------------
+    dub_gpu_stage_cooldown_seconds: float = Field(default=8.0, ge=0)
     dub_gpu_line_cooldown_seconds: float = Field(default=0.45, ge=0)
     dub_gpu_block_cooldown_seconds: float = Field(default=0.6, ge=0)
     dub_gpu_qc_cooldown_seconds: float = Field(default=0.2, ge=0)
@@ -198,7 +228,7 @@ class Settings(BaseSettings):
     @field_validator("dub_diarization_batch_size", "dub_diarization_cpu_threads", mode="before")
     @classmethod
     def _bounded_int(cls, value, info):
-        limit = {"dub_diarization_batch_size": (4, 8), "dub_diarization_cpu_threads": (8, 12)}[info.field_name]
+        limit = {"dub_diarization_batch_size": (4, 32), "dub_diarization_cpu_threads": (8, 12)}[info.field_name]
         try:
             return max(1, min(limit[1], int(value)))
         except (TypeError, ValueError):

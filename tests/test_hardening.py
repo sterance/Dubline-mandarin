@@ -254,7 +254,7 @@ def test_diarization_uses_the_gpu_by_default_within_limits(monkeypatch):
     assert diarization_runtime_settings({}) == ("cuda", 4, 8)
     assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": "cuda",
                                          "DUB_DIARIZATION_BATCH_SIZE": "99",
-                                         "DUB_DIARIZATION_CPU_THREADS": "99"}) == ("cuda", 8, 12)
+                                         "DUB_DIARIZATION_CPU_THREADS": "99"}) == ("cuda", 32, 12)
     assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": "invalid",
                                          "DUB_DIARIZATION_BATCH_SIZE": "bad"}) == ("cuda", 4, 8)
 
@@ -265,7 +265,7 @@ def test_diarization_uses_the_cpu_when_asked_within_limits(monkeypatch):
     assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": "cpu"}) == ("cpu", 4, 8)
     assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": " CPU ",
                                          "DUB_DIARIZATION_BATCH_SIZE": "99",
-                                         "DUB_DIARIZATION_CPU_THREADS": "99"}) == ("cpu", 8, 12)
+                                         "DUB_DIARIZATION_CPU_THREADS": "99"}) == ("cpu", 32, 12)
     assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": "cpu",
                                          "DUB_DIARIZATION_BATCH_SIZE": "0",
                                          "DUB_DIARIZATION_CPU_THREADS": "bad"}) == ("cpu", 1, 8)

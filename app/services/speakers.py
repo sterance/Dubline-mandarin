@@ -14,6 +14,17 @@ def analyze_speakers(dialogue_audio: Path, cues: list[dict], output_dir: Path) -
     """Cluster cue-level CAMPPlus voiceprints and build a clean reference bank."""
     if not cues:
         return {}
+    if all("speaker_id" in cue for cue in cues):
+        # The voices are already told apart: only each line's loudness is still needed.
+        with sf.SoundFile(dialogue_audio) as reader:
+            for cue in cues:
+                start = max(0, round((float(cue["start"]) - 0.12) * reader.samplerate))
+                end = min(len(reader), round((float(cue["end"]) + 0.12) * reader.samplerate))
+                reader.seek(min(start, len(reader)))
+                samples = reader.read(max(0, end - start), dtype="float32", always_2d=True).mean(axis=1)
+                level = float(np.sqrt(np.mean(samples * samples) + 1e-12)) if len(samples) else 0.0
+                cue["reference_quality"] = round(level, 6)
+        return build_reference_bank(dialogue_audio, cues, output_dir)
     repo = settings.indextts_repo
     model_dir = settings.indextts_model_dir
     if str(repo) not in sys.path:
@@ -57,17 +68,7 @@ def analyze_speakers(dialogue_audio: Path, cues: list[dict], output_dir: Path) -
             valid_indices.append(index)
             embeddings.append(embedding)
 
-    preserve_diarization = all("speaker_id" in cue for cue in cues)
-    labels = cluster_embeddings(np.stack(embeddings)) if embeddings and not preserve_diarization else np.zeros(0, dtype=int)
-    if preserve_diarization:
-        for index, cue in enumerate(cues):
-            cue["reference_quality"] = round(energies.get(index, 0.0), 6)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        references = build_reference_bank(dialogue_audio, cues, output_dir)
-        del model
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        return references
+    labels = cluster_embeddings(np.stack(embeddings)) if embeddings else np.zeros(0, dtype=int)
     assignments: dict[int, int] = {index: int(label) for index, label in zip(valid_indices, labels)}
     valid_assignment_indices = set(assignments)
     for index in range(len(cues)):

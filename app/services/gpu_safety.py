@@ -97,7 +97,8 @@ def _canary(path: Path, checkpoint: Callable[[], None]) -> None:
                         "last_canary_at": time.time(), "health": health})
 
 
-def _cooldown(checkpoint: Callable[[], None], seconds: float = 8.0) -> dict:
+def _cooldown(checkpoint: Callable[[], None], seconds: float | None = None) -> dict:
+    seconds = settings.dub_gpu_stage_cooldown_seconds if seconds is None else seconds
     deadline = time.monotonic() + max(0.0, seconds)
     latest = query_nvidia()
     while time.monotonic() < deadline:

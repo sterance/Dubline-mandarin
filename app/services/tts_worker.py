@@ -3,9 +3,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import soundfile as sf
@@ -19,11 +19,22 @@ from app.services.worker_profile import report_timers, timed
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path)
+    parser.add_argument("--wait", action="store_true", help="prepare now, then read the manifest path from stdin")
     args = parser.parse_args()
+    if args.wait:
+        get_ready()
+        line = sys.stdin.readline().strip()
+        if not line:
+            return                               # the job ended before voicing began
+        args.manifest = Path(line)
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
     items = manifest["items"]
     engine = IndexTTSEngine(manifest["engine"])
+    if (settings.dub_voice_batch > 1 and engine.mode == "indextts"
+            and all(mandarin.is_mandarin(item.get("language")) for item in items)):
+        voice_together(engine, items)
+        finish()
     for index, item in enumerate(items):
         raw = Path(item["raw"])
         fitted = Path(item["fitted"])
@@ -55,7 +66,7 @@ def main() -> None:
             retry_factor = mandarin.corrected_factor(applied_factor, target, active)
             # Already as fast as natural speech allows: the wording must change, not the speed.
             retry_can_help = retry_factor < applied_factor - 0.01
-        if initial_error > 0.08 and retry_can_help:
+        if settings.dub_voice_retry and initial_error > 0.08 and retry_can_help:
             retry = raw.with_name(raw.stem + ".retry.wav")
             corrected_target = target * target / max(active, 0.1)
             with timed("second_takes_to_fit_the_time"):
@@ -88,18 +99,72 @@ def main() -> None:
         if engine.mode != "preview":
             with timed("deliberate_pauses_between_lines"):
                 time.sleep(settings.dub_gpu_line_cooldown_seconds)
+    finish()
+
+
+def finish() -> None:
     report_timers()
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)
 
 
+def get_ready() -> None:
+    """Everything that can be done without the graphics card."""
+    sys.path.insert(0, str(settings.indextts_repo))
+    import indextts.infer_v2_5  # noqa: F401
+    model_dir = settings.indextts_model_dir
+    for name in ("gpt.pth", "codec.pth", "s2mel.pth", "hf_cache/w2v-bert-2.0/model.safetensors",
+                 "hf_cache/bigvgan/bigvgan_generator.pt"):
+        with open(model_dir / name, "rb", buffering=0) as handle:
+            while handle.read(16 * 1024 * 1024):
+                pass
+
+
+def voice_together(engine: IndexTTSEngine, items: list[dict]) -> None:
+    """Voice groups of lines on the graphics card while the processor fits the finished ones."""
+    from app.services.fast_voice import GroupVoice
+    pool, waiting, finished = ThreadPoolExecutor(max_workers=4), [], 0
+
+    def fit(item: dict) -> dict:
+        raw = Path(item["raw"])
+        return {**fit_audio(raw, Path(item["fitted"]), float(item["target"]), anchors=item.get("source_runs")),
+                "raw_duration": round(duration(raw), 4)}
+
+    def report(everything: bool = False) -> None:
+        nonlocal finished
+        while waiting and (everything or waiting[0][1].done()):
+            item, result = waiting.pop(0)
+            metrics = result.result(); finished += 1
+            print(json.dumps({"progress": finished / max(1, len(items)), "index": finished - 1,
+                              "cue_index": int(item["cue_index"]), **metrics, "attempts": 1}), flush=True)
+
+    def done(item: dict, _factor: float) -> None:
+        waiting.append((item, pool.submit(fit, item)))
+        report()
+
+    missing = []
+    for item in items:
+        if Path(item["raw"]).exists():
+            done(item, 1.0)                      # voiced before the job was paused
+        else:
+            missing.append(item)
+    if missing:
+        model = engine._load()
+        with timed("lines_voiced_together"):
+            left = GroupVoice(model).synthesize(missing, missing[0]["language"], done)
+        for item in left:
+            with timed("lines_voiced_one_by_one"):
+                engine.synthesize(item["text"], Path(item["reference"]), Path(item["raw"]), float(item["target"]),
+                                  item.get("emotion_vector"), float(item["emotion_strength"]),
+                                  Path(item["emotion_audio"]) if item.get("emotion_audio") else None, item["language"])
+            done(item, 1.0)
+    with timed("waiting_for_the_last_lines_to_be_fitted"):
+        report(everything=True)
+
+
 def duration(path: Path) -> float:
-    result = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-        check=True, capture_output=True, text=True,
-    )
-    return max(0.01, float(result.stdout.strip()))
+    return max(0.01, sf.info(path).duration)
 
 
 if __name__ == "__main__":

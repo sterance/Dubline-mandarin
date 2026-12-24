@@ -8,11 +8,12 @@ import json
 import os
 import math
 import re
+import time
 from pathlib import Path
 
 from app.config import settings
 from app.services import mandarin
-from app.services.llm_json import DIALOGUE, REQUESTS, StructuredOutputError, array_of, ask_json, number
+from app.services.llm_json import DIALOGUE, REQUESTS, StructuredOutputError, array_of, ask_json, count_request, number
 from app.services.worker_profile import mark, report_timers, timed
 
 
@@ -175,6 +176,56 @@ def translate_line(llm, source: str, *prompts: str) -> str:
             return translated
     # The adaptation pass still tries this line, and translation QC flags it if it stays untranslated.
     return source
+
+
+def plain_answer(text: str) -> str:
+    """The first line of a free-text answer, without labels or wrapping quotes."""
+    for line in str(text or "").splitlines():
+        line = re.sub(r"^\s*(?:译文|翻译|中文|Translation)\s*[:：]\s*", "", line).strip()
+        line = re.sub(r"^\d+\s*[:：.]\s*", "", line)
+        for left, right in (('"', '"'), ("“", "”"), ("「", "」"), ("'", "'")):
+            if len(line) > 2 and line.startswith(left) and line.endswith(right):
+                line = line[1:-1].strip()
+        if line:
+            return " ".join(line.split())
+    return ""
+
+
+def plain_pass(llm, cues: list[dict]) -> None:
+    """Turbo: one short request per line, sized to its time, without the slow answer format.
+
+    The scene comes first and is identical for its whole batch, so the model reads it once.
+    """
+    wanted = {index for index, cue in enumerate(cues)
+              if not cue.get("translation_is_target", True) and str(cue.get("source") or "").strip()}
+    done = 0
+    for batch in scene_batches(cues):
+        scene = "\n".join(str(cues[index].get("source", "")) for index in batch)
+        for index in batch:
+            cue = cues[index]
+            cue["translation_was_supplied"] = bool(cue.get("translation_is_target", True))
+            if index not in wanted:
+                continue
+            source = str(cue["source"])
+            seconds = max(0.3, float(cue["end"]) - float(cue["start"]))
+            size = max(4, round(seconds * mandarin.NATURAL_RATE * 1.15))
+            limit = f" Use at most {size} Chinese characters." if mandarin.is_mandarin(TARGET) else ""
+            prompt = (f"Film scene, for context only:\n{scene}\n\nTranslate the line below into natural, idiomatic "
+                      f"{TARGET_LABEL} for dubbing.{limit} Output only the translation, on one line, with no explanation.\n"
+                      f"Line: {source}")
+            began = time.perf_counter()
+            response = llm.create_chat_completion(messages=[{"role": "user", "content": prompt}],
+                                                  max_tokens=max(32, size * 3), **SAMPLING)
+            count_request("translating a line", response, time.perf_counter() - began)
+            translated = plain_answer(response["choices"][0]["message"]["content"])
+            if response["choices"][0].get("finish_reason") == "length" or not plausible_length(source, translated):
+                translated = translate_line(llm, source, f"Translate to natural {TARGET_LABEL} only:\n{source}")
+            for key in ("faithful_translation", "literal_translation", "english"):
+                cue[key] = translated
+            cue["translation_is_target"] = True
+            cue["translation_model"] = "Hy-MT2-7B Q4 · single plain pass"
+            done += 1
+            print(json.dumps({"progress": done / max(1, len(wanted)), "index": index}), flush=True)
 
 
 def faithful_pass(llm, cues: list[dict]) -> None:
@@ -345,12 +396,14 @@ def main() -> None:
     from llama_cpp import Llama
     gpu_layers = settings.dub_llama_gpu_layers
     llm = Llama(model_path=spec["model"], n_ctx=8192, n_batch=512, n_threads=10, seed=int(os.getenv("DUB_SEED", "1247")),
-                n_threads_batch=12, n_gpu_layers=gpu_layers, verbose=False)
+                n_threads_batch=12, n_gpu_layers=gpu_layers, verbose=False,
+                **({"flash_attn": True} if settings.dub_plain_translation else {}))
     mark("model loaded")
     with timed("translating_every_line"):
-        faithful_pass(llm, cues)
-    with timed("fitting_lines_to_their_time"):
-        adaptation_pass(llm, cues, args.output)
+        (plain_pass if settings.dub_plain_translation else faithful_pass)(llm, cues)
+    if settings.dub_fit_wording:
+        with timed("fitting_lines_to_their_time"):
+            adaptation_pass(llm, cues, args.output)
     report_timers()
     mark("requests", requests=REQUESTS)
     for cue in cues:

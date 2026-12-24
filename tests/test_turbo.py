@@ -1,0 +1,185 @@
+import json
+import subprocess
+from contextlib import nullcontext
+from pathlib import Path
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from app.config import BASE_DIR, Settings, settings
+from app.services import adapter_worker, fast_voice, pipeline, tts
+from app.services.audio_fit import fit_audio
+from app.services.early_translation import EarlyTranslation, merge_by_sentence
+from app.store import JobStore
+
+
+@pytest.fixture
+def turbo(monkeypatch):
+    """Exactly what .env.turbo switches on."""
+    lines = (BASE_DIR / ".env.turbo").read_text(encoding="utf-8").splitlines()
+    values = dict(line.lower().split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+    chosen = Settings(_env_file=None, **values)
+    for name in values:
+        assert name in Settings.model_fields, name       # a misspelt switch would silently do nothing
+        if name != "dub_delivery_dir":
+            monkeypatch.setattr(settings, name, getattr(chosen, name))
+
+
+def test_a_whole_dub_runs_on_the_turbo_settings(tmp_path, monkeypatch, turbo):
+    film = tmp_path / "Invented film.mkv"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=160x120:r=10:d=14", "-f", "lavfi", "-i",
+                    "sine=f=220:d=14", "-c:v", "mpeg4", "-c:a", "aac", str(film)], check=True)
+    script = tmp_path / "Invented film.srt"
+    script.write_text("1\n00:00:01,000 --> 00:00:02,500\nThe blue kettle is\n\n2\n00:00:02,600 --> 00:00:04,000\nfull of marbles.\n\n"
+                      "3\n00:00:05,000 --> 00:00:07,000\nWho put them there?\n\n4\n00:00:08,000 --> 00:00:10,000\nIt was the gardener.\n",
+                      encoding="utf-8")
+    unused = lambda *a, **k: pytest.fail("this step should have been skipped")
+    for name in ("detect_language", "validate_translations", "analyze_context_emotions", "backtranscribe_lines",
+                 "score_speaker_similarity", "synthesize_qwen_fallback", "match_acoustics", "measured_lufs"):
+        monkeypatch.setattr(pipeline, name, unused)
+    monkeypatch.setattr(pipeline.subtitle_script, "align_cards", unused)
+    monkeypatch.setattr(pipeline, "inspect_system", lambda: {"cuda": True})
+    monkeypatch.setattr(pipeline, "gpu_stage", lambda *a, **k: nullcontext())
+    prepared = []
+    monkeypatch.setattr(pipeline, "prepare_voice_worker", lambda: prepared.append(1))
+    monkeypatch.setattr(pipeline, "diarize", lambda *a: {"version": 2, "exclusive_diarization": [
+        {"start": 1, "end": 4, "speaker": "A"}, {"start": 5, "end": 5.9, "speaker": "B"}, {"start": 8, "end": 10, "speaker": "A"}]})
+    translated, voiced = [], []
+
+    def translate(cues, folder, progress, checkpoint, target_language):
+        translated.append([cue["source"] for cue in cues])
+        for index, cue in enumerate(cues):
+            cue.update(english="蓝色水壶", faithful_translation="蓝色水壶", translation_is_target=True, adaptation_confidence=.9)
+            progress((index + 1) / len(cues), index)
+        return cues
+
+    def voice(manifest, folder, progress, checkpoint):
+        items = manifest["items"]; voiced.extend(items)
+        for number, item in enumerate(reversed(items), 1):
+            rate = 22_050
+            sf.write(item["raw"], .2 * np.sin(np.arange(int(rate * item["target"] * .9)) * .06), rate)
+            progress({"progress": number / len(items), "index": number - 1, "cue_index": item["cue_index"], "attempts": 1,
+                      "raw_duration": item["target"] * .9, **fit_audio(Path(item["raw"]), Path(item["fitted"]), item["target"])})
+    monkeypatch.setattr(pipeline, "adapt_dialogue", translate)
+    monkeypatch.setattr(pipeline, "synthesize_voice_lines", voice)
+
+    store = JobStore(tmp_path / "jobs.db")
+    store.create({"id": "one", "status": "queued", "folder": str(tmp_path / "jobs" / "one"), "input_path": str(film),
+                  "filename": film.name, "sidecars": [str(script)], "logs": [],
+                  "options": {"target_language": "Chinese", "engine": "indextts", "audio_mode": "replace",
+                              "output_dir": str(tmp_path / "finished")}})
+    pipeline.run_pipeline("one", store)
+
+    job = store.get("one")
+    assert not job.get("error"), job["error"]
+    assert job["qc"]["failures"] == []
+    assert translated == [["The blue kettle is full of marbles.", "Who put them there?", "It was the gardener."]]
+    # Nothing is flagged because a check was skipped; the second speaker really is uncertain.
+    assert [cue["review_reasons"] for cue in job["cues"]] == [[], ["speaker identity is uncertain"], []]
+    assert [cue["speaker_id"] for cue in job["cues"]] == [1, 2, 1]
+    assert all(item["emotion_audio"] is None and item["emotion_vector"] is None for item in voiced)
+    assert prepared == [1]
+    delivered = {path.name for path in (tmp_path / "finished").rglob("*") if path.is_file()}
+    assert {"Invented film.chinese.dub.mkv", "Invented film.chinese.srt"} <= delivered
+    assert not any(name.endswith(("clips.zip", ".edl")) for name in delivered)
+
+
+def test_only_a_card_that_carries_on_is_joined():
+    def card(number, start, end, text, **more):
+        return {"id": number, "start": start, "end": end, "source": text, "english": text, "words": [], **more}
+    cues = merge_by_sentence([card(1, 0, 1, "I left the ladder"), card(2, 1.1, 2, "behind the shed."),
+                              card(3, 2.2, 3, "But the gate—"), card(4, 3.1, 4, "Never mind the gate"),
+                              card(5, 4.1, 5, "so it goes", simultaneous_card=True)])
+    assert [cue["source"] for cue in cues] == ["I left the ladder behind the shed.", "But the gate—", "Never mind the gate", "so it goes"]
+    assert all("speaker_id" not in cue and cue["utterance"] for cue in cues)
+
+
+def test_early_translation_keeps_what_was_learned_meanwhile():
+    cues = [{"source": "One spoon.", "english": "One spoon."}]
+    early = EarlyTranslation(lambda lines, report, check: [{**line, "english": "一把勺子"} for line in lines], cues, lambda: None)
+    cues[0]["speaker_id"] = 3
+    early.finish(cues, lambda: None, lambda *a: None)
+    assert cues == [{"source": "One spoon.", "english": "一把勺子", "speaker_id": 3}]
+
+
+def test_early_translation_reports_its_failure_and_can_be_stopped():
+    def broken(lines, report, check):
+        raise RuntimeError("no model")
+    early = EarlyTranslation(broken, [{}], lambda: None)
+    with pytest.raises(RuntimeError, match="no model"):
+        early.finish([{}], lambda: None, lambda *a: None)
+
+    def endless(lines, report, check):
+        while True:
+            check()
+    early = EarlyTranslation(endless, [{}], lambda: None)
+    early.stop()
+    assert not early.thread.is_alive()
+
+
+class Model:
+    def __init__(self, *answers):
+        self.answers, self.prompts = list(answers), []
+
+    def create_chat_completion(self, messages, **options):
+        self.prompts.append((messages[0]["content"], options))
+        text, reason = self.answers.pop(0)
+        return {"choices": [{"message": {"content": text}, "finish_reason": reason}], "usage": {}}
+
+
+def test_plain_translation_is_one_short_request_per_line(monkeypatch):
+    monkeypatch.setattr(adapter_worker, "TARGET", "Chinese")
+    monkeypatch.setattr(adapter_worker, "TARGET_LABEL", "Simplified Chinese")
+    cues = [{"start": 0, "end": 2, "source": "The kettle is blue.", "english": "x", "translation_is_target": False},
+            {"start": 2, "end": 3, "source": "Oh!", "english": "Oh!", "translation_is_target": True},
+            {"start": 3, "end": 5, "source": "Bring me the ladder.", "english": "x", "translation_is_target": False}]
+    model = Model(("译文：“水壶是蓝色的。”\n（注：直译）", "stop"), ("把梯子拿给我……", "length"), ('{"translation": "把梯子拿来。"}', "stop"))
+    adapter_worker.plain_pass(model, cues)
+    assert [cue["english"] for cue in cues] == ["水壶是蓝色的。", "Oh!", "把梯子拿来。"]     # the cut-off answer was asked again
+    assert "response_format" not in model.prompts[0][1] and "response_format" in model.prompts[2][1]
+    shared = "Film scene, for context only:\nThe kettle is blue.\nOh!\nBring me the ladder."
+    assert all(prompt.startswith(shared) for prompt, _ in model.prompts[:2])         # so the model reads the scene once
+
+
+def test_groups_hold_similar_lines_and_every_line_once():
+    found = fast_voice.groups([9, 1, 8, 2, 7], 2)
+    assert found == [[1, 3], [4, 2], [0]]
+
+
+def test_the_speed_comes_from_the_real_length():
+    assert fast_voice.fitted_factor(2.0, 2.2) == pytest.approx(1.1)
+    assert fast_voice.fitted_factor(4.0, 1.0) == .80 and fast_voice.fitted_factor(1.0, 9.0) == 1.25
+
+
+def test_an_unused_voice_program_is_stopped(monkeypatch):
+    import sys
+    real = subprocess.Popen
+    monkeypatch.setattr(tts, "_start_voice_worker", lambda *a: real(
+        [sys.executable, "-c", "import sys; sys.stdin.readline()"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True))
+    tts.prepare_voice_worker(); process = tts._prepared
+    tts.discard_voice_worker()
+    assert process.poll() is not None and tts._prepared is None
+
+
+def test_the_prepared_voice_program_is_given_the_lines(monkeypatch, tmp_path):
+    import sys
+    real, started = subprocess.Popen, []
+
+    def start(*arguments):
+        started.append(arguments)
+        return real([sys.executable, "-c", "import sys; print('got', sys.stdin.readline().strip())"],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    monkeypatch.setattr(tts, "_start_voice_worker", start)
+    tts.prepare_voice_worker()
+    process = tts._voice_worker(tmp_path / "lines.json")
+    assert process.stdout.read().strip() == f"got {tmp_path / 'lines.json'}" and started == [("--wait",)]
+    process.wait()
+
+
+def test_the_pause_check_does_not_load_the_lines(tmp_path):
+    store = JobStore(tmp_path / "jobs.db")
+    store.create({"id": "one", "cues": [{"id": 1}]})
+    assert store.control("one") is None and store.control("missing") is None
+    store.update("one", control="pause")
+    assert store.control("one") == "pause"

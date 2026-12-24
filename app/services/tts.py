@@ -93,6 +93,8 @@ class IndexTTSEngine:
                 cfg_path=str(model_dir / "config.yaml"), model_dir=str(model_dir),
                 use_bf16=True, use_cuda_kernel=False, use_deepspeed=False, use_qwen_emo=False,
             )
+            from app.services.fast_voice import tune
+            tune(self._model)
             mark("model loaded")
             return self._model
 
@@ -113,7 +115,7 @@ class IndexTTSEngine:
             duration_factor=duration_factor, emo_vector=emotion_vector,
             emo_audio_prompt=str(emotion_audio) if emotion_audio and emotion_vector is None else None,
             emo_alpha=emotion_strength,
-            use_random=use_random, verbose=False,
+            use_random=use_random, verbose=False, num_beams=settings.dub_voice_beams,
         )
         return duration_factor
 
@@ -182,14 +184,52 @@ def analyze_context_emotions(contexts: list[str], mode: str, preview: bool, fold
     return json.loads(output.read_text(encoding="utf-8"))
 
 
+_prepared: subprocess.Popen | None = None
+
+
+def _start_voice_worker(*arguments: str) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-m", "app.services.tts_worker", *arguments], stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+
+
+def prepare_voice_worker() -> None:
+    """Start the voice program early. It loads its code and reads the model files into Windows'
+    file cache, but does not touch the graphics card until it is given lines."""
+    global _prepared
+    discard_voice_worker()
+    _prepared = _start_voice_worker("--wait")
+
+
+def discard_voice_worker() -> None:
+    global _prepared
+    process, _prepared = _prepared, None
+    if process is not None:
+        terminate_process(process)
+        for stream in (process.stdin, process.stdout):
+            stream.close()
+
+
+def _voice_worker(manifest: Path) -> subprocess.Popen:
+    """The prepared program when there is one that is still running, otherwise a new one."""
+    global _prepared
+    process, _prepared = _prepared, None
+    if process is not None and process.poll() is None:
+        try:
+            process.stdin.write(str(manifest) + "\n"); process.stdin.close()
+            return process
+        except OSError:
+            terminate_process(process)
+    process = _start_voice_worker("--manifest", str(manifest))
+    process.stdin.close()
+    return process
+
+
 def synthesize_voice_lines(manifest_data: dict, folder: Path,
                            progress: Callable[[dict], None], checkpoint: Callable[[], None]) -> None:
     manifest = folder / "tts-manifest.json"
     manifest.write_text(json.dumps(manifest_data, ensure_ascii=False, indent=2), encoding="utf-8")
-    process = subprocess.Popen(
-        [sys.executable, "-m", "app.services.tts_worker", "--manifest", str(manifest)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
-    )
+    process = _voice_worker(manifest)
     tail: list[str] = []
     try:
         for line in controlled_lines(process, checkpoint):

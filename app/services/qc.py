@@ -170,7 +170,7 @@ def _performance_metrics(audio: np.ndarray, rate: int) -> dict:
     if maximum > 1e-8:
         contour /= maximum
     pitch = 0.0
-    if len(audio) >= rate // 3 and float(np.sqrt(np.mean(audio * audio))) > 2e-4:
+    if settings.dub_measure_pitch and len(audio) >= rate // 3 and float(np.sqrt(np.mean(audio * audio))) > 2e-4:
         try:
             import librosa
             track = librosa.yin(audio, fmin=65, fmax=500, sr=rate,
@@ -193,7 +193,9 @@ def inspect_cues(cues: list[dict], fitted_dir: Path) -> dict:
             continue
         required_cue = ("speaker_confidence", "reference_quality", "timing_confidence",
                         "transcription_confidence", "adaptation_confidence", "alignment_confidence")
-        required_take = ("stretch_percent", "word_similarity", "wer", "cer", "backtranscription")
+        # A check that is switched off is no evidence against a line.
+        required_take = ("stretch_percent",) + (("word_similarity", "wer", "cer", "backtranscription")
+                                                if settings.dub_check_words else ())
         for name in required_cue:
             if cue.get(name) is None:
                 reasons.append(f"QC evidence is missing: {name.replace('_', ' ')}")
@@ -201,7 +203,9 @@ def inspect_cues(cues: list[dict], fitted_dir: Path) -> dict:
             if metrics.get(name) is None:
                 reasons.append(f"QC evidence is missing: {name.replace('_', ' ')}")
         translation_qc = cue.get("translation_qc")
-        if not isinstance(translation_qc, dict) or not translation_qc.get("available"):
+        if not settings.dub_check_translation:
+            pass
+        elif not isinstance(translation_qc, dict) or not translation_qc.get("available"):
             reasons.append("independent bilingual translation evidence is missing")
         elif not translation_qc.get("passed"):
             detail = str(translation_qc.get("reason") or "meaning may differ from the source")
@@ -217,8 +221,8 @@ def inspect_cues(cues: list[dict], fitted_dir: Path) -> dict:
         timing_limit = 5.0 if cue.get("mouth_visible") else 8.0
         if stretch > timing_limit:
             reasons.append(f"timing correction {stretch:.1f}% exceeds {timing_limit:.0f}%")
-        if (float(metrics.get("word_similarity") or 0.0) < 0.72
-                or (wer > 0.4 and cer > 0.35)):
+        if settings.dub_check_words and (float(metrics.get("word_similarity") or 0.0) < 0.72
+                                         or (wer > 0.4 and cer > 0.35)):
             reasons.append("generated words disagree with the intended dialogue")
         if float(cue.get("speaker_confidence") or 0.0) < 0.5:
             reasons.append("speaker identity is uncertain")
@@ -230,9 +234,10 @@ def inspect_cues(cues: list[dict], fitted_dir: Path) -> dict:
             reasons.append("source transcription confidence is low")
         if float(cue.get("adaptation_confidence") or 0.0) < 0.45:
             reasons.append("adapted translation needs a bilingual check")
-        if float(metrics.get("active_duration") or 0.0) >= 0.8 and metrics.get("speaker_similarity") is None:
+        if (settings.dub_check_voices and float(metrics.get("active_duration") or 0.0) >= 0.8
+                and metrics.get("speaker_similarity") is None):
             reasons.append("QC evidence is missing: generated speaker similarity")
-        if (float(metrics.get("speaker_similarity") or 0.0) < 0.55
+        if (settings.dub_check_voices and float(metrics.get("speaker_similarity") or 0.0) < 0.55
                 and float(metrics.get("active_duration") or 0.0) >= 0.8):
             reasons.append("generated voice identity differs from the source reference")
         if float(cue.get("alignment_confidence") or 0.0) < 0.55:
@@ -309,7 +314,7 @@ def _stream_identity(stream: dict) -> dict:
 
 
 def media_qc(output: Path, expected_duration: float, source: Path | None = None, checkpoint=None,
-             expected_language: str = "eng") -> dict:
+             expected_language: str = "eng", measure_loudness: bool = True) -> dict:
     probe_output = _controlled_capture(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration",
          "-show_chapters", "-show_format", "-show_streams",
@@ -323,7 +328,7 @@ def media_qc(output: Path, expected_duration: float, source: Path | None = None,
     # Measure the dub itself, wherever it sits among the audio tracks.
     audio_titles = [str(x.get("tags", {}).get("title", "")) for x in streams if x.get("codec_type") == "audio"]
     dub_position = next((i for i, title in enumerate(audio_titles) if DUB_TRACK_MARKER in title), 0)
-    loudness_output = _controlled_capture(
+    loudness_output = "" if not measure_loudness else _controlled_capture(
         ["ffmpeg", "-hide_banner", "-nostats", "-i", str(output), "-map", f"0:a:{dub_position}", "-af",
          "loudnorm=I=-24:TP=-2:LRA=7:print_format=json", "-f", "null", "NUL"],
         checkpoint,
@@ -384,7 +389,7 @@ def media_qc(output: Path, expected_duration: float, source: Path | None = None,
         "dub_lossless_track": any(
             x.get("codec_type") == "audio" and x.get("codec_name") == "flac"
             and x.get("tags", {}).get("language") == expected_language for x in streams
-        ), **measured,
+        ), "loudness_measured": measure_loudness, **measured,
     }
 
 
@@ -410,7 +415,9 @@ def evaluate_media_qc(media: dict, mastering: dict) -> list[str]:
 
     measured_lufs = media.get("integrated_lufs")
     measured_peak = media.get("true_peak_dbtp")
-    if measured_lufs is None or measured_peak is None:
+    if media.get("loudness_measured") is False:
+        pass                                     # switched off, which is not a fault in the file
+    elif measured_lufs is None or measured_peak is None:
         failures.append("the delivered dub track loudness could not be measured")
     else:
         try:

@@ -64,6 +64,12 @@ class JobStore:
         payload["cues"] = json.loads(row["cues"]) if row["cues"] else []
         return payload
 
+    def control(self, job_id: str) -> str | None:
+        """Only the pause/cancel request. Asked several times a second, so it must not load every line."""
+        with self._connect() as db:
+            row = db.execute("SELECT json_extract(payload, '$.control') FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        return row[0] if row else None
+
     def get_or_404(self, job_id: str) -> dict:
         job = self.get(job_id)
         if not job:
