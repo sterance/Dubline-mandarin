@@ -46,7 +46,7 @@ async function loadSystem() {
     const unsafe = ['unsafe', 'canary'].includes(safety.status);
     const label = unsafe ? `${info.gpu} · checking GPU recovery before continuing`
       : safety.status === 'active' ? `${info.gpu} · protected GPU stage running`
-      : ready ? `${info.gpu} · ready for a full film` : `${info.gpu} · setup needs attention`;
+      : ready ? `${info.gpu} · ready` : `${info.gpu} · setup needs attention`;
     $('#systemState').classList.toggle('warning', !ready || unsafe);
     $('#systemState').querySelector('span').textContent = label;
   } catch { $('#systemState').querySelector('span').textContent = 'Local service unavailable'; }
