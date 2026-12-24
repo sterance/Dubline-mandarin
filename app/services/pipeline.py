@@ -715,19 +715,25 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             )
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
         emotion_mode = options.get("emotion_mode", "auto")
-        if any("emotion_vector" not in cue for cue in cues):
+        unread = lines_needing_emotion(cues, emotion_mode)
+        if unread:
             update(38, "Reading emotion from each scene")
             with gpu_stage(folder, "IndexTTS context emotion analysis", checkpoint):
                 results = analyze_context_emotions(
-                    [emotion_context(cues, index) for index in range(len(cues))], emotion_mode,
+                    [emotion_context(cues, index) for index in unread], emotion_mode,
                     options.get("engine") == "preview", folder,
                     lambda value, index: update(38 + value * 3,
-                        f"Understanding scene emotion {index + 1} of {len(cues)}"),
+                        f"Understanding scene emotion {index + 1} of {len(unread)}"),
                     checkpoint,
                 )
-            for cue, detected in zip(cues, results):
-                cue["emotion"] = detected["label"]
-                cue["emotion_vector"] = detected["vector"]
+            for index, detected in zip(unread, results, strict=True):
+                cues[index]["emotion"] = detected["label"]
+                cues[index]["emotion_vector"] = detected["vector"]
+        if unread or any("emotion_vector" not in cue for cue in cues):
+            for cue in cues:
+                if "emotion_vector" not in cue:
+                    cue["emotion"], cue["emotion_vector"] = "source performance", None
+            log(f"Read the emotion of {len(unread)} line(s) from the text; the others follow the original performance")
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
 
         if options.get("workflow_mode") == "approval" and not job.get("analysis_approved"):
@@ -805,30 +811,11 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             raw_line = generated / f"{line_number:06d}.wav"
             fitted_line = fitted / f"{line_number:06d}.wav"
             emotion_reference = emotion_refs / f"{line_number:06d}.wav"
-            cue_seconds = max(0.24, float(cue["end"]) - float(cue["start"]))
-            # Let a take spill into the silence before the next line instead of
-            # time-compressing it: generously when the mouth is off-screen,
-            # barely when it is visible. Placement never overlaps the next cue.
-            next_start = float(cues[index + 1]["start"]) if index + 1 < len(cues) else float("inf")
-            gap = max(0.0, next_start - float(cue["end"]) - 0.15)
-            visual_evidence = cue.get("visual_speaker") or {}
-            will_be_lipsynced = bool(cue.get("mouth_visible")) and (
-                visual_evidence.get("visible_faces") == 1 or bool(visual_evidence.get("active_face_box")))
-            if settings.dub_lipsync_slack and will_be_lipsynced:
-                # EXP-TIMING-004: a mouth that will be re-rendered may spill into the following
-                # silence like an off-screen one; only an untouched visible mouth needs tight slack.
-                slack_cap = cue_seconds * 0.45
-            else:
-                slack_cap = cue_seconds * (0.12 if cue.get("mouth_visible") else 0.45)
-            target = cue_seconds + min(gap, slack_cap)
+            target = target_seconds(cues, index)
             cue["target_seconds"] = round(target, 3)
             if not reference.exists():
                 make_reference(reference_audio, cue, reference, duration)
-            source_performance_ok = (
-                emotion_mode in {"auto", "source"}
-                and float(cue.get("reference_quality", 0.0)) >= 0.001
-                and target >= 0.5
-            )
+            source_performance_ok = follows_source_performance(cue, target, emotion_mode)
             if source_performance_ok and not emotion_reference.exists():
                 make_reference(reference_audio, cue, emotion_reference, duration, minimum=0.5, padding=0.15)
             cue["performance_source"] = "source performance" if source_performance_ok else "scene context"
@@ -1560,6 +1547,48 @@ def release_whisper_models() -> None:
         torch.cuda.empty_cache()
     except Exception:
         pass
+
+
+def target_seconds(cues: list[dict], index: int) -> float:
+    """How long a line's take may last.
+
+    A take may spill into the silence before the next line instead of being
+    time-compressed: generously when the mouth is off-screen, barely when it is
+    visible. Placement never overlaps the next cue.
+    """
+    cue = cues[index]
+    cue_seconds = max(0.24, float(cue["end"]) - float(cue["start"]))
+    next_start = float(cues[index + 1]["start"]) if index + 1 < len(cues) else float("inf")
+    gap = max(0.0, next_start - float(cue["end"]) - 0.15)
+    visual_evidence = cue.get("visual_speaker") or {}
+    will_be_lipsynced = bool(cue.get("mouth_visible")) and (
+        visual_evidence.get("visible_faces") == 1 or bool(visual_evidence.get("active_face_box")))
+    if settings.dub_lipsync_slack and will_be_lipsynced:
+        # EXP-TIMING-004: a mouth that will be re-rendered may spill into the following
+        # silence like an off-screen one; only an untouched visible mouth needs tight slack.
+        slack_cap = cue_seconds * 0.45
+    else:
+        slack_cap = cue_seconds * (0.12 if cue.get("mouth_visible") else 0.45)
+    return cue_seconds + min(gap, slack_cap)
+
+
+def follows_source_performance(cue: dict, target: float, emotion_mode: str) -> bool:
+    """Whether a line copies its emotion from the original actor's audio, not from its text."""
+    return (emotion_mode in {"auto", "source"}
+            and float(cue.get("reference_quality", 0.0)) >= 0.001
+            and target >= 0.5)
+
+
+def lines_needing_emotion(cues: list[dict], emotion_mode: str) -> list[int]:
+    """Lines voiced with an emotion read from their text that has not been read yet.
+
+    Checked on every run: editing a line's times can change which source it uses.
+    """
+    if emotion_mode == "source":
+        return []                                # this mode never uses the text
+    return [index for index, cue in enumerate(cues)
+            if not cue.get("nonverbal_filler") and cue.get("emotion_vector") is None
+            and not follows_source_performance(cue, target_seconds(cues, index), emotion_mode)]
 
 
 def emotion_context(cues: list[dict], index: int) -> str:
