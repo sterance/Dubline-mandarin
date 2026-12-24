@@ -183,8 +183,6 @@ async def create_job(spec: JobCreate):
         raise HTTPException(507, f"Upload needs approximately {required / 1024 ** 3:.1f} GB of free working space, "
                                  f"but only {free / 1024 ** 3:.1f} GB is available")
     options = normalized_options(spec.options)
-    if not options["voice_rights_confirmed"]:
-        raise HTTPException(400, "Confirm that you have permission to dub the media and reproduce its voices")
     job_id = uuid.uuid4().hex[:12]
     folder = DATA / "jobs" / job_id
     upload_dir = folder / "uploads"
@@ -314,8 +312,6 @@ async def create_local_job(spec: LocalJobCreate):
     if not source.is_file():
         raise HTTPException(404, "That local video file was not found")
     options = normalized_options(spec.options)
-    if not options["voice_rights_confirmed"]:
-        raise HTTPException(400, "Confirm that you have permission to dub the media and reproduce its voices")
     job_id = uuid.uuid4().hex[:12]
     folder = DATA / "jobs" / job_id
     folder.mkdir(parents=True)
@@ -619,7 +615,6 @@ def normalized_options(values: dict) -> dict:
                                   if values.get("subtitle_stream_index") not in (None, "") else None),
         "glossary": {str(key).strip(): str(value).strip() for key, value in
                      glossary_values.items() if str(key).strip() and str(value).strip()},
-        "voice_rights_confirmed": bool(values.get("voice_rights_confirmed")),
         "allow_same_language": bool(values.get("allow_same_language")),
         "delivery_dir": delivery_subdir(values.get("delivery_dir")),
         # Evaluation-only: reuse a finished job's upstream artifacts so an experiment re-runs

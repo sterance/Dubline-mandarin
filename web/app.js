@@ -74,11 +74,10 @@ function options() {
     range_start: parseClock($('#rangeStart').value), range_end: parseClock($('#rangeEnd').value),
     audio_stream_index: $('#audioTrack').value === '' ? null : Number($('#audioTrack').value), glossary,
     subtitle_stream_index: $('#subtitleTrack').value === '' ? null : Number($('#subtitleTrack').value),
-    voice_rights_confirmed: $('#voiceRights').checked, allow_same_language: $('#allowSameLanguage').checked };
+    allow_same_language: $('#allowSameLanguage').checked };
 }
 
 function validateRange() {
-  if (!$('#voiceRights').checked) throw new Error('Confirm that you have permission to dub the media and reproduce its voices.');
   const start = parseClock($('#rangeStart').value), end = parseClock($('#rangeEnd').value);
   if ($('#rangeStart').value.trim() && start === null) throw new Error('Enter the start as MM:SS or HH:MM:SS.');
   if ($('#rangeEnd').value.trim() && end === null) throw new Error('Enter the end as MM:SS or HH:MM:SS.');

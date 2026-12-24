@@ -75,7 +75,7 @@ body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 .control-grid { display:grid; gap:12px; margin-top:14px; }
 .control-grid > label > span { display:block; font-size:10px; margin-bottom:6px; }
 .control-grid textarea { width:100%; resize:vertical; border:1px solid #323740; border-radius:8px; background:#101216; color:var(--ink); padding:10px; }
-.check-control { display:flex; align-items:flex-start; gap:9px; }.check-control input{margin-top:2px}.check-control span{margin:0!important}.check-control.required span{color:#cdd2d9}
+.check-control { display:flex; align-items:flex-start; gap:9px; }.check-control input{margin-top:2px}.check-control span{margin:0!important}
 .approval-banner { border:1px solid #556d2c; background:#171e12; border-radius:12px; padding:18px; display:flex; align-items:center; justify-content:space-between; gap:20px; margin-bottom:23px; }
 .approval-banner strong,.approval-banner span { display:block; }.approval-banner span{color:var(--muted);font-size:10px;margin-top:4px}
 .job-track-pickers{display:flex;gap:8px;margin-top:12px}.job-track-pickers label{display:grid;gap:5px;color:var(--muted);font-size:8px;text-transform:uppercase;letter-spacing:.08em}.job-track-pickers select{min-width:230px;border:1px solid #3a4032;border-radius:7px;background:#10140e;color:var(--ink);padding:8px}

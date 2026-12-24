@@ -312,8 +312,8 @@ def test_language_identification_samples_and_same_language_guard():
     assert same_language({"language": "English", "confidence": 0.95}, "English")
     assert not same_language({"language": "English", "confidence": 0.5}, "English")
     assert not same_language({"language": "Spanish", "confidence": 0.99}, "English")
-    assert normalized_options({"voice_rights_confirmed": True})["allow_same_language"] is False
-    assert normalized_options({"voice_rights_confirmed": True, "allow_same_language": 1})["allow_same_language"] is True
+    assert normalized_options({})["allow_same_language"] is False
+    assert normalized_options({"allow_same_language": 1})["allow_same_language"] is True
 
 
 def test_delivery_copies_into_the_configured_root_only(tmp_path: Path, monkeypatch):
@@ -347,8 +347,8 @@ def test_language_registry_routes_targets_to_a_capable_engine():
     assert primary_engine("English", "qwen-tts") == "qwen-tts"
     assert "Arabic" in SUPPORTED_TARGETS and "French" in SUPPORTED_TARGETS
     with pytest.raises(HTTPException):
-        normalized_options({"voice_rights_confirmed": True, "target_language": "Klingon"})
-    assert normalized_options({"voice_rights_confirmed": True, "target_language": "fr"})["target_language"] == "French"
+        normalized_options({"target_language": "Klingon"})
+    assert normalized_options({"target_language": "fr"})["target_language"] == "French"
 
 
 def test_fillers_are_detected_and_drifted_translations_rejected():
@@ -359,3 +359,16 @@ def test_fillers_are_detected_and_drifted_translations_rejected():
     assert not plausible_length("Uh", "Casey has been trying to do this for a long time")
     assert plausible_length("Hello and welcome", "Bonjour et bienvenue")
     assert not plausible_length("A fairly long sentence with many words in it", "Oui")
+
+
+def test_a_job_starts_without_a_rights_confirmation(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app import main
+    submitted = []
+    monkeypatch.setattr(main, "DATA", tmp_path)
+    monkeypatch.setattr(main, "store", JobStore(tmp_path / "jobs.sqlite3"))
+    monkeypatch.setattr(main.worker, "submit", submitted.append)
+    film = tmp_path / "film.mkv"; film.write_bytes(b"x")
+    reply = TestClient(main.app).post("/api/jobs/local", json={"path": str(film), "options": {"target_language": "Chinese"}})
+    assert reply.status_code == 200 and submitted == [reply.json()["id"]]
+    assert "voiceRights" not in Path("web/index.html").read_text(encoding="utf-8") + Path("web/app.js").read_text(encoding="utf-8")
