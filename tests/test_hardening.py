@@ -248,13 +248,27 @@ def test_completed_legacy_face_scan_migrates_without_rescanning(tmp_path: Path):
     assert migrated["identities"][0]["observations"] == 11
 
 
-def test_full_film_diarization_defaults_to_bounded_cpu_execution():
-    assert diarization_runtime_settings({}) == ("cpu", 4, 8)
+def test_diarization_uses_the_gpu_by_default_within_limits(monkeypatch):
+    for name in ("DEVICE", "BATCH_SIZE", "CPU_THREADS"):
+        monkeypatch.delenv(f"DUB_DIARIZATION_{name}", raising=False)
+    assert diarization_runtime_settings({}) == ("cuda", 4, 8)
     assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": "cuda",
                                          "DUB_DIARIZATION_BATCH_SIZE": "99",
                                          "DUB_DIARIZATION_CPU_THREADS": "99"}) == ("cuda", 8, 12)
     assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": "invalid",
-                                         "DUB_DIARIZATION_BATCH_SIZE": "bad"}) == ("cpu", 4, 8)
+                                         "DUB_DIARIZATION_BATCH_SIZE": "bad"}) == ("cuda", 4, 8)
+
+
+def test_diarization_uses_the_cpu_when_asked_within_limits(monkeypatch):
+    for name in ("DEVICE", "BATCH_SIZE", "CPU_THREADS"):
+        monkeypatch.delenv(f"DUB_DIARIZATION_{name}", raising=False)
+    assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": "cpu"}) == ("cpu", 4, 8)
+    assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": " CPU ",
+                                         "DUB_DIARIZATION_BATCH_SIZE": "99",
+                                         "DUB_DIARIZATION_CPU_THREADS": "99"}) == ("cpu", 8, 12)
+    assert diarization_runtime_settings({"DUB_DIARIZATION_DEVICE": "cpu",
+                                         "DUB_DIARIZATION_BATCH_SIZE": "0",
+                                         "DUB_DIARIZATION_CPU_THREADS": "bad"}) == ("cpu", 1, 8)
 
 
 def test_gpu_health_csv_is_fail_closed():
