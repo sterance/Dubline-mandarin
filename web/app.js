@@ -276,10 +276,14 @@ function renderJob(job) {
   if (complete) {
     $('#downloadButton').href = `/api/jobs/${job.id}/download`; $('#qcButton').href = `/api/jobs/${job.id}/qc`;
     $('#srtExport').href = `/api/jobs/${job.id}/export/srt`; $('#csvExport').href = `/api/jobs/${job.id}/export/csv`;
+    for (const kind of ['pinyin', 'study']) {
+      $(`#${kind}Export`).href = `/api/jobs/${job.id}/export/${kind}`;
+      $(`#${kind}Export`).classList.toggle('hidden', !job.exports?.[kind]);
+    }
     $('#edlExport').href = `/api/jobs/${job.id}/export/edl`; $('#clipsExport').href = `/api/jobs/${job.id}/export/clips`;
     $('#mixExport').href = `/api/jobs/${job.id}/export/mix`; $('#dialogueExport').href = `/api/jobs/${job.id}/export/dialogue`;
     $('#resultIcon').textContent = (deliveryFailed || cueReview) ? '!' : '✓';
-    $('#resultLabel').textContent = deliveryFailed ? 'DUB PRODUCED · DELIVERY QC FAILED' : (cueReview ? 'DUB PRODUCED · LINES NEED REVIEW' : 'ENGLISH DUB READY');
+    $('#resultLabel').textContent = deliveryFailed ? 'DUB PRODUCED · DELIVERY QC FAILED' : (cueReview ? 'DUB PRODUCED · LINES NEED REVIEW' : `${(job.options?.target_language || 'English').toUpperCase()} DUB READY`);
     $('#resultTitle').textContent = (deliveryFailed || cueReview) ? 'Review the flagged evidence before release.' : 'Every automatic check passed.';
     $('#outputSize').textContent = `${formatBytes(job.output_size)} Matroska video · ${job.qc?.flagged_count || 0} flagged line(s) · ${(job.qc?.failures || []).length} delivery issue(s)`;
   }
@@ -291,10 +295,11 @@ function renderCues(cues, flaggedOnly=false, editable=false) {
   if (flaggedOnly) cues = cues.filter(cue => cue.needs_review);
   if (!cues.length) { list.innerHTML = '<div class="cue-empty">Lines will appear after dialogue analysis.</div>'; return; }
   const visible = cues.slice(0, state.cuePage * 500);
-  list.innerHTML = visible.map(cue => { const voice=cue.speaker_id==null?'Identifying…':(cue.speaker||'Uncertain voice'); return `<div class="cue-row ${cue.needs_review ? 'needs-review':''}"><time>${formatCueTime(cue.start)}<small>${formatCueTime(cue.end)}</small></time><div><strong>${escapeHtml(cue.english || '')}</strong><span>${escapeHtml(cue.needs_review ? `Needs review · ${(cue.review_reasons || []).join('; ')}` : (cue.performance_source || cue.emotion || 'analysis pending'))}</span></div><span class="voice-name"><i>${cue.speaker_id==null?'…':initials(voice)}</i>${escapeHtml(voice)}</span>${editable ? `<div class="cue-edit-actions"><button class="cue-fix" data-cue="${cue.id}" data-text="${escapeHtml(cue.english || '')}">Edit</button><button class="cue-split" data-cue="${cue.id}">Split</button><button class="cue-merge" data-cue="${cue.id}">Merge</button></div>` : (cue.needs_review ? `<div class="cue-edit-actions"><button class="cue-fix" data-cue="${cue.id}" data-text="${escapeHtml(cue.english || '')}">Fix</button><button class="cue-takes" data-cue="${cue.id}">Takes</button></div>` : `<span class="cue-state ${cue.status}">${cue.status === 'complete' || cue.status === 'voiced' ? '✓ Passed' : 'Waiting'}</span>`)}</div>`; }).join('') + (visible.length < cues.length ? `<button class="cue-more">Show the next ${Math.min(500,cues.length-visible.length)} lines</button>` : '');
+  list.innerHTML = visible.map(cue => { const voice=cue.speaker_id==null?'Identifying…':(cue.speaker||'Uncertain voice'); return `<div class="cue-row ${cue.needs_review ? 'needs-review':''}"><time>${formatCueTime(cue.start)}<small>${formatCueTime(cue.end)}</small></time><div><strong>${escapeHtml((cue.nonverbal_filler ? cue.source : cue.english) || '')}</strong><span>${escapeHtml(cue.nonverbal_filler ? 'Original audio kept' : cue.needs_review ? `Needs review · ${(cue.review_reasons || []).join('; ')}` : (cue.performance_source || cue.emotion || 'analysis pending'))}</span></div><span class="voice-name"><i>${cue.speaker_id==null?'…':initials(voice)}</i>${escapeHtml(voice)}</span>${editable ? `<div class="cue-edit-actions"><button class="cue-fix" data-cue="${cue.id}" data-text="${escapeHtml(cue.english || '')}">Edit</button><button class="cue-split" data-cue="${cue.id}">Split</button><button class="cue-merge" data-cue="${cue.id}">Merge</button>${cue.keep_original || !cue.nonverbal_filler ? `<button class="cue-keep" data-cue="${cue.id}" data-keep="${cue.keep_original ? '' : '1'}">${cue.keep_original ? 'Dub' : 'Keep'}</button>` : ''}</div>` : (cue.needs_review ? `<div class="cue-edit-actions"><button class="cue-fix" data-cue="${cue.id}" data-text="${escapeHtml(cue.english || '')}">Fix</button><button class="cue-takes" data-cue="${cue.id}">Takes</button></div>` : `<span class="cue-state ${cue.status}">${cue.status === 'complete' || cue.status === 'voiced' ? '✓ Passed' : 'Waiting'}</span>`)}</div>`; }).join('') + (visible.length < cues.length ? `<button class="cue-more">Show the next ${Math.min(500,cues.length-visible.length)} lines</button>` : '');
   list.querySelectorAll('.cue-fix').forEach(button => button.onclick = () => editAndRegenerate(button));
   list.querySelectorAll('.cue-split').forEach(button => button.onclick = () => splitCue(button.dataset.cue));
   list.querySelectorAll('.cue-merge').forEach(button => button.onclick = () => mergeCue(button.dataset.cue));
+  list.querySelectorAll('.cue-keep').forEach(button => button.onclick = () => keepOriginal(button));
   list.querySelectorAll('.cue-takes').forEach(button => button.onclick = () => restoreTake(button.dataset.cue));
   const more = list.querySelector('.cue-more'); if (more) more.onclick = () => { state.cuePage += 1; renderCues(cues, false, editable); };
 }
@@ -326,6 +331,14 @@ async function editAndRegenerate(button) {
       const job = await api(`/api/jobs/${state.activeId}/cues/${button.dataset.cue}/regenerate`, {method:'POST'});
       state.activeJob = job; renderJob(job); toast('The corrected line is queued for regeneration.');
     }
+  } catch (error) { toast(error.message); }
+}
+
+async function keepOriginal(button) {
+  try {
+    const job = await api(`/api/jobs/${state.activeId}/cues/${button.dataset.cue}`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({keep_original:Boolean(button.dataset.keep)})});
+    state.activeJob = job; renderJob(job);
+    toast(button.dataset.keep ? 'This line keeps its original audio.' : 'This line will be dubbed.');
   } catch (error) { toast(error.message); }
 }
 

@@ -91,7 +91,8 @@ def main() -> None:
 
     model = Qwen3ASRModel.from_pretrained(
         spec["asr_model"], dtype=torch.bfloat16, device_map="cuda:0",
-        max_inference_batch_size=1, max_new_tokens=512,
+        # 180 s of fast dialogue needs about 600 tokens; a lower cap drops the last lines.
+        max_inference_batch_size=1, max_new_tokens=1200,
         forced_aligner=spec["aligner_model"],
         forced_aligner_kwargs={"dtype": torch.bfloat16, "device_map": "cuda:0"},
     )

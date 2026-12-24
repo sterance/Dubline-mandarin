@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from app.config import settings
+from app.services import mandarin
 from app.services.llm_json import StructuredOutputError, array_of, ask_json, number
 
 
@@ -27,6 +28,8 @@ def speaking_rate() -> float:
 
 
 def predicted_seconds(text: str) -> float:
+    if mandarin.is_mandarin(TARGET):
+        return mandarin.predicted_seconds(text)
     words = len(re.findall(r"[\w']+", text))
     return max(0.35, words / speaking_rate() + text.count(",") * 0.08 + text.count(".") * 0.1)
 
@@ -47,19 +50,24 @@ def protected_names(text: str) -> set[str]:
 
 
 def syllable_count(text: str) -> int:
+    if mandarin.is_mandarin(TARGET):
+        return max(1, mandarin.syllables(text))
     groups = re.findall(r"[aeiouy]+", text.lower())
     return max(1, len(groups))
 
 
 def rhythm_score(text: str, cue: dict | None = None) -> float:
     cue = cue or {}
-    punctuation_pauses = len(re.findall(r"[,;:—…]", text)) + text.count("...")
+    punctuation_pauses = len(re.findall(r"[,;:—…，、；：]", text)) + text.count("...")
     expected = round(float(cue.get("source_performance", {}).get("pause_ratio", .15)) * 4)
     return max(0.0, 1.0 - abs(punctuation_pauses - expected) / 4)
 
 
 def viseme_score(text: str, cue: dict | None = None) -> float:
     cue = cue or {}
+    if mandarin.is_mandarin(TARGET) and cue.get("end") is not None:
+        expected = max(1.0, (float(cue["end"]) - float(cue["start"])) * mandarin.NATURAL_RATE)
+        return max(0.0, 1.0 - abs(syllable_count(text) - expected) / max(expected, 3.0))
     source_units = len(cue.get("words") or [])
     if not source_units:
         source_units = max(1, len(re.findall(r"\w+", cue.get("source", ""))))
@@ -106,13 +114,14 @@ def choose_candidate(literal: str, candidates: list[str], target: float,
 
 
 TARGET = "English"  # set from the manifest in main(); prompts read it at call time
+TARGET_LABEL = "English"  # the same language, named the way the LLM should be asked for it
 SAMPLING = {"temperature": settings.translation_temperature, "top_p": settings.translation_top_p}
 
 
 def judge_candidates(llm, cue: dict, faithful: str, candidates: list[str]) -> list[dict]:
     values = list(dict.fromkeys([faithful, *candidates]))
     numbered = "\n".join(f"{i}: {value}" for i, value in enumerate(values))
-    prompt = f"""Judge {TARGET} dubbing candidates against the source and faithful translation.
+    prompt = f"""Judge {TARGET_LABEL} dubbing candidates against the source and faithful translation.
 Score every candidate index from 0 to {len(values) - 1}. Scores are 0 to 1. Adequacy means all meaning and
 facts are preserved. Penalize additions, omissions, wrong names and changed intent. Terminology covers names
 and scene terms. Register covers tone and relationship. Do not prefer brevity by itself.
@@ -143,6 +152,8 @@ def scene_batches(cues: list[dict], size: int = 12) -> list[list[int]]:
 def plausible_length(source: str, translation: str) -> bool:
     """Reject translations whose length is wildly out of proportion to the source."""
     src = len(re.findall(r"\w+", str(source))); out = len(re.findall(r"\w+", str(translation)))
+    if mandarin.is_mandarin(TARGET):
+        out = round(mandarin.syllables(translation) / 1.6)      # about 1.6 hanzi per English word
     if src == 0 or out == 0:
         return False
     return out <= 3 * src + 2 and out >= max(1, src // 4)
@@ -165,7 +176,7 @@ def faithful_pass(llm, cues: list[dict]) -> None:
             # short fragments), which an id-based schema cannot detect.
             for index in untranslated:
                 single = ask_json(
-                    llm, f"""Translate ONE line of this film scene faithfully into idiomatic {TARGET}.
+                    llm, f"""Translate ONE line of this film scene faithfully into idiomatic {TARGET_LABEL}.
 Maintain names, terminology, facts, register, jokes, relationships and continuity with the scene.
 Do not shorten for timing and never romanize instead of translating. Translate only line {index}; never merge neighbouring lines into it.
 Scene:
@@ -181,7 +192,7 @@ Line {index} to translate: {cues[index].get('source', '')}""",
                 cues[index]["translation_model"] = "Hy-MT2-7B Q4 · per-line scene-context pass"
             continue
         wanted = ", ".join(str(index) for index in untranslated)
-        prompt = f"""Translate this complete film scene faithfully into idiomatic {TARGET}.
+        prompt = f"""Translate this complete film scene faithfully into idiomatic {TARGET_LABEL}.
 Maintain names, terminology, facts, register, jokes, relationships and continuity across lines.
 Do not shorten for timing and never romanize instead of translating.
 Translate each requested line separately; never merge or split lines. Requested lines: {wanted}
@@ -206,7 +217,7 @@ Scene:
                 translated = None
             if not translated:
                 single = ask_json(
-                    llm, f"Translate to natural {TARGET} only:\n{cues[index].get('source', '')}",
+                    llm, f"Translate to natural {TARGET_LABEL} only:\n{cues[index].get('source', '')}",
                     {"type": "object", "properties": {"translation": {"type": "string"}}, "required": ["translation"]},
                     max_tokens=200, **SAMPLING)
                 translated = str(single.get("translation") or "")
@@ -240,10 +251,12 @@ def adaptation_pass(llm, cues: list[dict], output: Path) -> None:
                        "Every version must be FULL length: keep every clause, aside, repetition and emphasis of "
                        "the faithful translation, and make the 'natural' and 'rhythmic' versions at least as long "
                        "as it. Do not compress. ")
+        length_hint = (f"about {max(1, round(target * mandarin.NATURAL_RATE))} Chinese characters"
+                       if mandarin.is_mandarin(TARGET) else f"roughly {max(1, round(target * speaking_rate()))} words")
         prompt = f"""Adapt one already-translated film line for dubbing. Do not translate it again.
 Produce six distinct versions: natural, shorter, lip_compatible, rhythmic, literal_short, idiomatic_short.
-All values must be idiomatic {TARGET}, never transliteration. Preserve meaning, names, facts and register.
-{urgency}Target spoken duration: {target:.2f} seconds, roughly {max(1, round(target * speaking_rate()))} words.
+All values must be idiomatic {TARGET_LABEL}, never transliteration. Preserve meaning, names, facts and register.
+{urgency}Target spoken duration: {target:.2f} seconds, {length_hint}.
 Mouth clearly visible: {bool(cue.get('mouth_visible'))}. Match vowel/syllable rhythm more closely when true.
 Faithful {TARGET} translation: {faithful}
 Scene context:
@@ -252,7 +265,7 @@ Scene context:
         try:
             versions = ask_json(llm, prompt, {
                 "type": "object", "properties": {name: {"type": "string"} for name in names},
-                "required": list(names)}, max_tokens=320, **SAMPLING)
+                "required": list(names)}, max_tokens=640 if mandarin.is_mandarin(TARGET) else 320, **SAMPLING)
         except StructuredOutputError:
             versions = {}
         candidates = list(dict.fromkeys(
@@ -310,8 +323,9 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     spec = json.loads(args.manifest.read_text(encoding="utf-8")); cues = spec["cues"]
-    global TARGET
+    global TARGET, TARGET_LABEL
     TARGET = str(spec.get("target_language") or "English")
+    TARGET_LABEL = mandarin.prompt_label(TARGET)
     from llama_cpp import Llama
     gpu_layers = settings.dub_llama_gpu_layers
     llm = Llama(model_path=spec["model"], n_ctx=8192, n_batch=512, n_threads=10, seed=int(os.getenv("DUB_SEED", "1247")),

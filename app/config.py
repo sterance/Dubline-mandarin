@@ -64,6 +64,9 @@ class Settings(BaseSettings):
     # <dub_delivery_dir>/<job delivery_dir or source stem>/ as well as being downloadable.
     dub_delivery_dir: Path | None = None
     dub_port: int = Field(default=8000, ge=1, le=65535)
+    # Where the dub sits in the finished file. "second" keeps the original soundtrack as the
+    # first, default track; "first" makes the dub the default track instead.
+    dub_audio_track: Literal["first", "second"] = "second"
     hf_token: str | None = None
 
     # --- IndexTTS primary engine -------------------------------------------
@@ -101,6 +104,11 @@ class Settings(BaseSettings):
     dub_diarization_batch_size: int = Field(default=4, ge=1, le=8)
     dub_diarization_cpu_threads: int = Field(default=8, ge=1, le=12)
     opencv_face_model_dir: Path = Path("vendor/opencv-face")
+    # Songs keep the original performance ("keep") or are spoken by the dub voices ("dub").
+    dub_songs: Literal["keep", "dub"] = "keep"
+    singing_model_dir: Path = Path("vendor/ced-mini")
+    # Face and mouth tracking is trained on real faces; turn it off for animation.
+    dub_visual_speakers: bool = True
 
     # --- TTS fallback ---------------------------------------------------------
     qwen_tts_model: Path = Path("vendor/qwen3-tts-1.7b-base")
@@ -202,7 +210,7 @@ class Settings(BaseSettings):
     @field_validator(
         "dub_workdir", "indextts_repo", "whisper_cache_dir", "qwen_asr_model",
         "qwen_asr_escalation_model", "qwen_aligner_model", "bandit_repo", "roformer_model_dir",
-        "translation_model", "translation_qc_model", "pyannote_model", "opencv_face_model_dir",
+        "translation_model", "translation_qc_model", "pyannote_model", "opencv_face_model_dir", "singing_model_dir",
         "qwen_tts_model", "musetalk_repo", "latentsync_repo", mode="after",
     )
     @classmethod

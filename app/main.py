@@ -66,6 +66,7 @@ class CueUpdate(BaseModel):
     end: float | None = Field(default=None, gt=0)
     speaker_id: int | None = Field(default=None, ge=0)
     speaker_name: str | None = Field(default=None, min_length=1, max_length=80)
+    keep_original: bool | None = None
 
 
 class CueSplit(BaseModel):
@@ -108,6 +109,12 @@ def invalidate_cue_artifacts(folder: Path, line: int) -> None:
         folder / "qc-report.html", folder / "qc-backtranscription.json",
     ):
         path.unlink(missing_ok=True)
+
+
+def stage_after_edit(job: dict, stage: str) -> str:
+    """Edits made while reviewing the translation must not end the review."""
+    review = "Translation ready for approval"
+    return review if job.get("stage") == review else stage
 
 
 def persist_job_cues(job: dict, cues: list[dict]) -> None:
@@ -401,6 +408,9 @@ async def edit_cue(job_id: str, cue_id: int, change: CueUpdate):
         cue["end"] = round(values["end"], 3)
     if float(cue["end"]) <= float(cue["start"]):
         raise HTTPException(400, "Line end must be after its start")
+    if "keep_original" in values:
+        cue["keep_original"] = cue["nonverbal_filler"] = values["keep_original"]
+        invalidate_cue_artifacts(Path(job["folder"]), cues.index(cue) + 1)
     if "speaker_id" in values:
         cue["speaker_id"] = values["speaker_id"]
         cue["speaker"] = "Uncertain voice" if values["speaker_id"] == 0 else f"Voice {values['speaker_id']}"
@@ -417,7 +427,7 @@ async def edit_cue(job_id: str, cue_id: int, change: CueUpdate):
     cue["needs_review"] = False
     cue["review_reasons"] = []
     persist_job_cues(job, cues)
-    job = store.update(job_id, cues=cues, status="paused", stage="Cue edit ready to regenerate", control=None)
+    job = store.update(job_id, cues=cues, status="paused", stage=stage_after_edit(job, "Cue edit ready to regenerate"), control=None)
     return public_job(job)
 
 
@@ -443,7 +453,7 @@ async def split_cue(job_id: str, cue_id: int, change: CueSplit):
     for number, item in enumerate(cues, 1): item["id"] = number
     invalidate_all_takes(Path(job["folder"]))
     persist_job_cues(job, cues)
-    return public_job(store.update(job_id, cues=cues, stage="Cue structure edited · regeneration required"))
+    return public_job(store.update(job_id, cues=cues, stage=stage_after_edit(job, "Cue structure edited · regeneration required")))
 
 
 @app.post("/api/jobs/{job_id}/cues/{cue_id}/merge-next")
@@ -465,7 +475,7 @@ async def merge_cue(job_id: str, cue_id: int):
     for number, item in enumerate(cues, 1): item["id"] = number
     invalidate_all_takes(Path(job["folder"]))
     persist_job_cues(job, cues)
-    return public_job(store.update(job_id, cues=cues, stage="Cue structure edited · regeneration required"))
+    return public_job(store.update(job_id, cues=cues, stage=stage_after_edit(job, "Cue structure edited · regeneration required")))
 
 
 def invalidate_all_takes(folder: Path) -> None:
@@ -557,12 +567,13 @@ async def download_qc(job_id: str):
 
 
 @app.get("/api/jobs/{job_id}/export/{kind}")
-async def download_export(job_id: str, kind: Literal["srt", "csv", "edl", "clips", "mix", "dialogue"]):
+async def download_export(job_id: str, kind: Literal["srt", "pinyin", "study", "csv", "edl", "clips", "mix", "dialogue"]):
     job = store.get_or_404(job_id)
     path = Path((job.get("exports") or {}).get(kind, ""))
     if not path.is_file():
         raise HTTPException(409, "That export is not ready")
-    media_type = {"srt": "application/x-subrip", "csv": "text/csv", "edl": "text/plain",
+    media_type = {"srt": "application/x-subrip", "pinyin": "application/x-subrip",
+                  "study": "application/x-subrip", "csv": "text/csv", "edl": "text/plain",
                   "clips": "application/zip", "mix": "audio/flac", "dialogue": "audio/flac"}[kind]
     return FileResponse(path, filename=path.name, media_type=media_type)
 

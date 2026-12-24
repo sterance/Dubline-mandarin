@@ -82,6 +82,8 @@ def build_face_registry(video: Path, folder: Path, duration: float,
     detector = model_dir / "face_detection_yunet_2023mar.onnx"
     recognizer = model_dir / "face_recognition_sface_2021dec.onnx"
     registry = folder / "face-registry.json"
+    if not settings.dub_visual_speakers:
+        return {"available": False, "identities": 0, "reason": "disabled in settings"}
     if registry.is_file():
         data = json.loads(registry.read_text(encoding="utf-8"))
         if (int(data.get("version", -1)) == FACE_REGISTRY_VERSION
@@ -99,7 +101,7 @@ def build_face_registry(video: Path, folder: Path, duration: float,
         data = json.loads(registry.read_text(encoding="utf-8"))
         return {"available": True, "identities": len(data.get("identities", [])),
                 "path": str(registry), "cache_hit": True}
-    if not detector.is_file() or not recognizer.is_file():
+    if not settings.dub_visual_speakers or not detector.is_file() or not recognizer.is_file():
         return {"available": False, "identities": 0}
     manifest = folder / "face-registry-scan.json"
     manifest.write_text(json.dumps([{"id": 0, "start": 0.0, "end": duration}]), encoding="utf-8")
@@ -187,7 +189,7 @@ def register_visual_speakers(video: Path, cues: list[dict], folder: Path,
     model_dir = settings.opencv_face_model_dir
     detector = model_dir / "face_detection_yunet_2023mar.onnx"
     recognizer = model_dir / "face_recognition_sface_2021dec.onnx"
-    if not detector.is_file() or not recognizer.is_file():
+    if not settings.dub_visual_speakers or not detector.is_file() or not recognizer.is_file():
         return {"available": False, "anchors": 0, "reassigned": 0}
     manifest = folder / "visual-speaker-cues.json"
     manifest.write_text(json.dumps(cues, ensure_ascii=False, indent=2), encoding="utf-8")

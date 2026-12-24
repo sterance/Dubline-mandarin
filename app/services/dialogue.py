@@ -199,6 +199,9 @@ def measure_dialogue_leakage(cues: list[dict], dialogue_audio: Path,
 FILLER_TOKENS = {
     "uh", "uhh", "um", "umm", "er", "erm", "ah", "ahh", "oh", "eh", "hmm", "hm", "mm", "mmm", "huh",
     "mhm", "uh-huh", "uhhuh", "hmmm", "euh", "hein", "ähm", "äh", "ehm", "eto", "etto", "ano", "este",
+    # Shouts: a synthetic voice reading these is always worse than the original.
+    "d'oh", "doh", "aah", "aaah", "argh", "ooh", "whoa", "ow", "ho", "ha", "ha-ha", "haha", "heh", "shh", "arr",
+    "whoo-hoo", "woo-hoo", "woohoo", "yee-haw",
     "嗯", "啊", "呃", "あの", "えっと", "えー", "음", "어", "그",
 }
 
@@ -215,11 +218,17 @@ def is_nonverbal_filler(text: str) -> bool:
     single = re.findall(r"[^\W\d_]+", stripped, re.UNICODE)
     if len(single) == 1 and len(single[0]) <= 3 and not re.search(r"[aeiouyàáâäèéêëìíîïòóôöùúûü]", stripped.lower()):
         return True
-    tokens = [t for t in re.split(r"[\s,.!?…、。！？]+", str(text).lower()) if t]
+    tokens = [t for t in re.split(r"[\s,.!?…、。！？]+", str(text).lower().replace("’", "'")) if t]
     return bool(tokens) and len(tokens) <= 3 and all(t.strip("-") in FILLER_TOKENS for t in tokens)
 
 
 SENTENCE_END = (".", "!", "?", "。", "！", "？", "…")
+
+
+def _sentence_continues(text: str, following: str) -> bool:
+    """Subtitles end a card with "..." both to trail off and to carry a sentence on.
+    A lower-case start on the next line means it carries on."""
+    return bool(str(text).rstrip().endswith(("...", "…")) and str(following).lstrip(" \"'“‘")[:1].islower())
 
 
 def merge_into_utterances(cues: list[dict], max_gap: float = 1.2, max_seconds: float = 12.0) -> list[dict]:
@@ -241,7 +250,9 @@ def merge_into_utterances(cues: list[dict], max_gap: float = 1.2, max_seconds: f
             and bool(cue.get("translation_is_target")) == bool(previous.get("translation_is_target"))
             and gap is not None and gap <= max_gap
             and float(cue["end"]) - float(previous["start"]) <= max_seconds
-            and not str(previous.get("source", "")).rstrip().endswith(SENTENCE_END)
+            and bool(previous.get("keep_original")) == bool(cue.get("keep_original"))
+            and (not str(previous.get("source", "")).rstrip().endswith(SENTENCE_END)
+                 or _sentence_continues(previous.get("source", ""), cue.get("source", "")))
         )
         if not joinable:
             item = dict(cue)
@@ -250,6 +261,8 @@ def merge_into_utterances(cues: list[dict], max_gap: float = 1.2, max_seconds: f
             merged.append(item)
             continue
         previous["end"] = cue["end"]
+        if _sentence_continues(previous.get("source", ""), cue.get("source", "")):
+            previous["source"] = str(previous["source"]).rstrip().rstrip(".…")
         for key in ("source", "literal_translation", "english", "adapted_dialogue", "faithful_translation"):
             if previous.get(key) is not None or cue.get(key) is not None:
                 previous[key] = " ".join(part for part in (str(previous.get(key) or "").strip(),
@@ -282,8 +295,9 @@ def merge_into_utterances(cues: list[dict], max_gap: float = 1.2, max_seconds: f
     for number, item in enumerate(merged, 1):
         item["id"] = number
         item["utterance"] = True
-        item["nonverbal_filler"] = is_nonverbal_filler(item.get("source", ""))
-        if item["nonverbal_filler"]:
+        item["nonverbal_filler"] = bool(item.get("keep_original")) or is_nonverbal_filler(item.get("source", ""))
+        # Songs are still translated, so the review screen can switch them to dubbed.
+        if item["nonverbal_filler"] and not item.get("keep_original"):
             # A hesitation that stands alone is performance, not dialogue.
             item["translation_is_target"] = True
             for key in ("english", "adapted_dialogue", "literal_translation", "faithful_translation"):

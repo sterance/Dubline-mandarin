@@ -135,6 +135,9 @@ mkdir -p "$FACE_MODELS"
 [[ -f "$FACE_MODELS/face_detection_yunet_2023mar.onnx" ]] || curl -L --fail --output "$FACE_MODELS/face_detection_yunet_2023mar.onnx" "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
 [[ -f "$FACE_MODELS/face_recognition_sface_2021dec.onnx" ]] || curl -L --fail --output "$FACE_MODELS/face_recognition_sface_2021dec.onnx" "https://github.com/opencv/opencv_zoo/raw/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx"
 
+step "Song detector"
+(cd "$PROJECT_ROOT" && "$RUNTIME" -m app.services.singing --install "$PROJECT_ROOT/vendor/ced-mini")
+
 step "Qwen3-TTS fallback runtime"
 QWEN_TTS_ENV="$PROJECT_ROOT/vendor/qwen-tts-env"
 QWEN_TTS_RUNTIME="$QWEN_TTS_ENV/bin/python"

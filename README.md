@@ -157,14 +157,27 @@ with `face_alignment` landmarks in place of the upstream mmpose/DWPose stack, so
 ### Windows
 
 ```powershell
-git clone https://github.com/leighrobertabbott/Dubline.git
+git clone -c core.autocrlf=false https://github.com/bsmith925/Dubline.git
 cd Dubline
-git clone --branch v2.5.0 https://github.com/index-tts/index-tts.git vendor\index-tts
-.\setup.ps1
+Copy-Item .env.mandarin-12gb .env    # optional: Mandarin / animation / 12 GB profile
+.\setup.ps1                          # add -WithMuseTalk for the optional lip-sync stack
 .\run.ps1
 ```
 
-Open your browser at **`http://127.0.0.1:8000`**.
+`setup.ps1` clones IndexTTS, installs a CUDA build of `llama-cpp-python` (falling back to CPU) and stops at the first
+step that fails. Open your browser at **`http://127.0.0.1:8000`**.
+
+### Mandarin dubs
+
+- Line lengths and speaking speed are planned in syllables, and the speed is calibrated from the first few takes.
+- Exports add `dub.pinyin.srt` (characters + pinyin) and `dub.study.srt` (characters + pinyin + original line).
+- The pronunciation glossary takes IndexTTS markup, e.g. `银行` → `银<行|HANG2>`. It fixes the voice and the pinyin together.
+- `DUB_AUDIO_TRACK=second` (default) keeps the original soundtrack first; `first` makes the dub the default track.
+- Subtitle files are used as downloaded: timing offsets, frame-rate differences and re-cuts are corrected against the
+  audio, scanning errors are repaired from the words actually heard, and a file for the wrong video is ignored.
+- Songs are detected by ear and keep the original performance (`DUB_SONGS=dub` to change). **Keep** / **Dub** on a line in the
+  review screen overrides one line.
+- `DUB_VISUAL_SPEAKERS=0` turns off face tracking, which is meant for live action.
 
 ### Sending a video to a remote Dubline server
 

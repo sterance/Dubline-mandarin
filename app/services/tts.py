@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import settings
+from app.services import mandarin
 from app.services.subprocess_control import controlled_lines, terminate_process
 
 
@@ -63,6 +64,7 @@ class IndexTTSEngine:
 
     def __init__(self, mode: str = "indextts"):
         self.mode = mode
+        self.mandarin_rate = mandarin.RateTracker()
 
     def _load(self):
         if self._model is not None:
@@ -95,14 +97,15 @@ class IndexTTSEngine:
     def synthesize(self, text: str, reference_audio: Path, output: Path, target_seconds: float,
                    emotion_vector: list[float] | None = None, emotion_strength: float = 0.6,
                    emotion_audio: Path | None = None, language: str = "EN",
-                   use_random: bool = False) -> None:
+                   use_random: bool = False, duration_factor: float | None = None) -> float:
+        """Voice one line and return the IndexTTS duration factor that was applied."""
         output.parent.mkdir(parents=True, exist_ok=True)
         if self.mode == "preview":
             self._preview_voice(text, output)
-            return
+            return 1.0
         model = self._load()
-        estimated = max(0.7, len(text) / 14.0)
-        duration_factor = min(1.8, max(0.55, target_seconds / estimated))
+        if duration_factor is None:
+            duration_factor = self.plan_factor(text, target_seconds, language)
         model.infer(
             spk_audio_prompt=str(reference_audio), text=text, lang=language, output_path=str(output),
             duration_factor=duration_factor, emo_vector=emotion_vector,
@@ -110,6 +113,13 @@ class IndexTTSEngine:
             emo_alpha=emotion_strength,
             use_random=use_random, verbose=False,
         )
+        return duration_factor
+
+    def plan_factor(self, text: str, target_seconds: float, language: str = "EN") -> float:
+        if mandarin.is_mandarin(language):
+            return self.mandarin_rate.factor(text, target_seconds)
+        estimated = max(0.7, len(text) / 14.0)
+        return min(1.8, max(0.55, target_seconds / estimated))
 
     @staticmethod
     def _preview_voice(text: str, output: Path) -> None:
@@ -207,6 +217,9 @@ def synthesize_qwen_fallback(items: list[dict], folder: Path,
     manifest = folder / f"qwen-tts-manifest-{pass_name}.json"
     results = folder / f"qwen-tts-results-{pass_name}.json"
     results.unlink(missing_ok=True)
+    # Only IndexTTS understands 行|HANG2 pronunciation markup; Qwen3-TTS would read it aloud.
+    items = [{**item, "text": mandarin.strip_markup(item["text"])} if mandarin.is_mandarin(item.get("language")) else item
+             for item in items]
     manifest.write_text(json.dumps({"model": str(model), "items": items, "results": str(results)},
                                    ensure_ascii=False, indent=2), encoding="utf-8")
     process = subprocess.Popen(

@@ -200,7 +200,7 @@ def fetch_results(client: Client, job: dict, out_dir: Path, exports: list[str]) 
         except urllib.error.HTTPError:
             print("QC report not available")
         for kind in exports:
-            ext = {"srt": "srt", "csv": "csv", "edl": "edl", "clips": "zip", "mix": "flac", "dialogue": "flac"}[kind]
+            ext = {"srt": "srt", "pinyin": "srt", "study": "srt", "csv": "csv", "edl": "edl", "clips": "zip", "mix": "flac", "dialogue": "flac"}[kind]
             try:
                 target = client.download(f"/api/jobs/{job['id']}/export/{kind}", out_dir / f"{stem}.{kind}.{ext}")
                 print(f"Saved {target}")
@@ -237,7 +237,7 @@ def main() -> None:
     ap.add_argument("--deliver-to", help="server-side folder name under the server's DUB_DELIVERY_DIR to copy "
                                          "the finished files into (no download needed); use with --no-download")
     ap.add_argument("--no-download", action="store_true", help="do not download results when the job finishes")
-    ap.add_argument("--exports", default="", help="comma list of extra exports: srt,csv,edl,clips,mix,dialogue")
+    ap.add_argument("--exports", default="", help="comma list of extra exports: srt,pinyin,study,csv,edl,clips,mix,dialogue")
     ap.add_argument("--poll", type=float, default=10, help="status poll interval in seconds")
     ap.add_argument("--no-wait", action="store_true", help="submit and exit")
     ap.add_argument("--wait", action="store_true", help="with --job: wait for an existing job")

@@ -12,6 +12,7 @@ import soundfile as sf
 
 from app.config import settings
 from app.services.subprocess_control import controlled_lines, terminate_process
+from app.services.subtitles import matroska_streams
 
 
 def _controlled_capture(command: list[str], checkpoint=None) -> str:
@@ -131,6 +132,9 @@ def spell_number(n: int, lang: str) -> str:
 def normalize_words(value: str, lang: str = "en") -> str:
     """Lower-case, spell digits in the target language, keep accented letters as letters."""
     import re
+    if lang == "zh":
+        from app.services.mandarin import comparison_text
+        return comparison_text(value)
     value = value.lower().replace("%", " pour cent " if lang == "fr" else (" por ciento " if lang == "es" else " percent "))
     value = re.sub(r"\d+", lambda m: " " + spell_number(min(int(m.group()), 999_999), lang) + " ", value)
     return " ".join(re.findall(r"[^\W\d_]+(?:['’-][^\W\d_]+)*", value, flags=re.UNICODE)).replace("’", "'")
@@ -289,6 +293,9 @@ def inspect_cues(cues: list[dict], fitted_dir: Path) -> dict:
             "passed_count": len(cues) - flagged}
 
 
+DUB_TRACK_MARKER = "AI Dub · FLAC delivery master"
+
+
 def _stream_identity(stream: dict) -> dict:
     tags = stream.get("tags", {})
     disposition = stream.get("disposition", {})
@@ -296,7 +303,7 @@ def _stream_identity(stream: dict) -> dict:
         "type": stream.get("codec_type"), "codec": stream.get("codec_name"),
         "channels": stream.get("channels"), "layout": stream.get("channel_layout"),
         "width": stream.get("width"), "height": stream.get("height"),
-        "language": tags.get("language"), "title": tags.get("title"),
+        "language": None if tags.get("language") == "und" else tags.get("language"), "title": tags.get("title"),
         # The delivered file has exactly one default audio track (the dub); original audio
         # tracks are compared without their default flag, everything else must match.
         "disposition": {key: value for key, value in disposition.items()
@@ -316,8 +323,11 @@ def media_qc(output: Path, expected_duration: float, source: Path | None = None,
     streams = data.get("streams", [])
     audio_count = sum(x.get("codec_type") == "audio" for x in streams)
     subtitle_count = sum(x.get("codec_type") == "subtitle" for x in streams)
+    # Measure the dub itself, wherever it sits among the audio tracks.
+    audio_titles = [str(x.get("tags", {}).get("title", "")) for x in streams if x.get("codec_type") == "audio"]
+    dub_position = next((i for i, title in enumerate(audio_titles) if DUB_TRACK_MARKER in title), 0)
     loudness_output = _controlled_capture(
-        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(output), "-map", "0:a:0", "-af",
+        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(output), "-map", f"0:a:{dub_position}", "-af",
          "loudnorm=I=-24:TP=-2:LRA=7:print_format=json", "-f", "null", "NUL"],
         checkpoint,
     )
@@ -339,7 +349,9 @@ def media_qc(output: Path, expected_duration: float, source: Path | None = None,
             ["ffprobe", "-v", "error", "-show_chapters", "-show_format", "-show_streams", "-of", "json", str(source)],
             checkpoint,
         ))
-        source_streams = [_stream_identity(item) for item in source_data.get("streams", [])]
+        # Compare what an MKV can hold; text subtitles from MP4 are stored as SubRip there.
+        source_streams = [{**_stream_identity(item), **({"codec": "subrip"} if codec == "srt" else {})}
+                          for item, codec in matroska_streams(source_data.get("streams", []))]
         source_chapters = source_data.get("chapters", [])
         source_tags = source_data.get("format", {}).get("tags", {})
     output_identities = [_stream_identity(item) for item in streams]
@@ -357,7 +369,7 @@ def media_qc(output: Path, expected_duration: float, source: Path | None = None,
                                          round(float(chapter.get("end_time", 0)), 3),
                                          chapter.get("tags", {}))
     metadata_missing = {key: value for key, value in source_tags.items()
-                        if key.lower() != "encoder" and data.get("format", {}).get("tags", {}).get(key) != value}
+                        if key.lower() not in {"encoder", "major_brand", "minor_version", "compatible_brands"} and data.get("format", {}).get("tags", {}).get(key) != value}
     return {
         "expected_duration": round(expected_duration, 3), "actual_duration": round(actual, 3),
         "duration_error_ms": round(abs(actual - expected_duration) * 1000, 1),

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import settings
+from app.services import mandarin, singing, subtitle_sync
 from app.services.cinematic import recover_roformer, recover_vocals, separate_cinematic_audio
 from app.services.analysis_cache import media_fingerprint, restore_json_artifact, store_json_artifact
 from app.services.gpu_safety import gpu_safety_summary, gpu_stage
@@ -25,12 +26,12 @@ from app.services.asr import transcribe_aligned
 from app.services.adapter import adapt_dialogue
 from app.services.dialogue import analyze_performance, build_adaptive_dialogue, is_nonverbal_filler, measure_dialogue_leakage, merge_into_utterances
 from app.services.diarization import assign_diarized_speakers, diarize
-from app.services.qc import backtranscribe_lines, evaluate_media_qc, inspect_cues, media_qc, write_report
+from app.services.qc import DUB_TRACK_MARKER, backtranscribe_lines, evaluate_media_qc, inspect_cues, media_qc, write_report
 from app.services.speakers import analyze_speakers, score_speaker_similarity
 from app.services.visual_speakers import build_face_registry, register_visual_speakers
 from app.services.lipsync import apply_selective_lipsync
 from app.services.subtitles import (
-    audio_streams, choose_audio, choose_embedded, extract_embedded, looks_english, media_duration, normalize_sidecar,
+    assign_subtitles_to_speech, audio_streams, matroska_streams, choose_audio, choose_embedded, extract_embedded, looks_english, media_duration, normalize_sidecar,
     parse_srt, probe_media, subtitle_streams,
     write_srt,
 )
@@ -58,6 +59,23 @@ class PipelineApproval(Exception):
     pass
 
 
+class CommandFailed(subprocess.CalledProcessError):
+    """Like CalledProcessError, but says what the program complained about."""
+
+    def __str__(self) -> str:
+        reason = " ".join(str(self.stderr or self.output or "").split())[-600:]
+        return f"{Path(str(self.cmd[0])).name} failed (exit {self.returncode}): {reason or 'no message'}"
+
+
+def _discard_partial(args: tuple[str, ...]) -> None:
+    """A stopped FFmpeg command must never leave a partial file that a resume path
+    mistakes for a committed stem or mux."""
+    if args and Path(args[0]).name.lower().startswith("ffmpeg") and "-y" in args:
+        candidate = Path(args[-1])
+        if candidate.name.upper() != "NUL" and candidate.is_file():
+            candidate.unlink(missing_ok=True)
+
+
 def run(*args: str) -> subprocess.CompletedProcess:
     checkpoint = getattr(_run_context, "checkpoint", None)
     if checkpoint is None:
@@ -74,16 +92,12 @@ def run(*args: str) -> subprocess.CompletedProcess:
         code = process.wait()
     except BaseException:
         terminate_process(process)
-        # A cancelled FFmpeg command must never leave a partial file that a
-        # resume path mistakes for a committed stem or mux.
-        if args and Path(args[0]).name.lower().startswith("ffmpeg") and "-y" in args:
-            candidate = Path(args[-1])
-            if candidate.name.upper() != "NUL" and candidate.is_file():
-                candidate.unlink(missing_ok=True)
+        _discard_partial(args)
         raise
     stdout = "".join(output)
     if code:
-        raise subprocess.CalledProcessError(code, args, output=stdout, stderr=stdout)
+        _discard_partial(args)
+        raise CommandFailed(code, args, output=stdout, stderr=stdout)
     return subprocess.CompletedProcess(args, code, stdout=stdout, stderr="")
 
 
@@ -263,18 +277,43 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         range_end = min(range_end, source_duration)
         if range_end <= range_start:
             raise RuntimeError("The selected section end must be after its start")
+        # A stream-copied section can only begin on a video keyframe.  Use that real start
+        # everywhere (subtitles, speaker registry), or every line is off by the difference.
+        range_start = keyframe_at_or_before(original_source, range_start)
+        options = {**options, "range_start": range_start}
         selected_range = range_start > .001 or range_end < source_duration - .001
         if selected_range:
             source = folder / "selected-source.mkv"
+            kept = matroska_streams(original_probe.get("streams", []))
+            # Track choices refer to the original file; dropping a stream renumbers the rest.
+            position = {int(stream["index"]): order for order, (stream, _) in enumerate(kept)}
+            options = {**options, **{key: position[int(options[key])] for key in ("audio_stream_index", "subtitle_stream_index")
+                                     if options.get(key) is not None and int(options[key]) in position}}
+            if source.is_file() and source.stat().st_size < 4096:
+                source.unlink()          # a header without content, left by an earlier failure
             if not source.is_file():
                 update(2.5, f"Extracting selected section · {format_duration(range_start)} to {format_duration(range_end)}")
                 # Input-side seek: stream copy starts both streams at the keyframe at or before
                 # range_start. Output-side "-ss" dropped the first video GOP (video began at the
                 # next keyframe, 4.03 s late on a 30 fps source) while audio began at 0; the
                 # composite then rebased the picture to 0 and delivered it 4 s early.
-                run("ffmpeg", "-y", "-v", "error", "-ss", f"{range_start:.3f}", "-i", str(original_source),
+                # FFmpeg seeks 0.13 s early in MKV files with B-frames, which would land on the previous
+                # keyframe, seconds too soon. Asking 0.15 s late lands on the intended one everywhere.
+                # MP4 text subtitles are converted first, because a cut can only drop whole copied packets.
+                converted = [stream for stream, codec in kept if codec != "copy"]
+                text_tracks = folder / "converted-subtitles.mkv"
+                if converted:
+                    run("ffmpeg", "-y", "-v", "error", "-i", str(original_source),
+                        *(part for stream in converted for part in ("-map", f"0:{stream['index']}")), "-c:s", "srt", str(text_tracks))
+                seek = ("-ss", f"{range_start + .15:.3f}")
+                maps = [f"1:{converted.index(stream)}" if stream in converted else f"0:{stream['index']}" for stream, _ in kept]
+                run("ffmpeg", "-y", "-v", "error", *seek, "-i", str(original_source),
+                    *((*seek, "-i", str(text_tracks)) if converted else ()),
                     "-t", f"{range_end - range_start:.3f}",
-                    "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", str(source))
+                    *(part for item in maps for part in ("-map", item)), "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
+                    # A card already on screen at the cut has a negative time; drop it, do not shift the film.
+                    *(("-bsf:s", "noise=drop=lt(pts\\,0)") if any(s["codec_type"] == "subtitle" for s, _ in kept) else ()),
+                    "-avoid_negative_ts", "make_zero", str(source))
                 starts = probe_stream_starts(source)
                 if starts and max(starts) - min(starts) > 0.5:
                     raise RuntimeError(f"Selected section streams do not start together: {starts}")
@@ -437,7 +476,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 update(18, "Checking for dialogue hidden by music and effects")
                 with gpu_stage(folder, "HTDemucs dialogue recovery", checkpoint):
                     recover_vocals(
-                        film_mix, recovery_stem,
+                        stereo_for_recovery(film_mix, folder), recovery_stem,
                         lambda value: update(18 + value * 6, f"Recovering difficult voice lines · {value * 100:.0f}%"),
                         checkpoint,
                     )
@@ -446,7 +485,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 update(22, "Recovering masked dialogue with MelBand-RoFormer")
                 with gpu_stage(folder, "MelBand-RoFormer dialogue recovery", checkpoint):
                     recover_roformer(
-                        film_mix, roformer_stem,
+                        stereo_for_recovery(film_mix, folder), roformer_stem,
                         lambda value: update(22 + value * 2,
                             f"Running modern vocal recovery · {value * 100:.0f}%"), checkpoint,
                     )
@@ -506,7 +545,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             # Hesitations ("uh", "um") are performance, not dialogue: never translated or
             # re-voiced; the original sound stays in the mix.
             # (standalone hesitations are finalised after utterance grouping)
-            cue["nonverbal_filler"] = is_nonverbal_filler(cue.get("source", ""))
+            cue["nonverbal_filler"] = bool(cue.get("keep_original")) or is_nonverbal_filler(cue.get("source", ""))
         update(34, f"Prepared {len(cues)} {target_language} voice lines", cues=cues, cue_source=cue_source)
         log(f"Dialogue source: {cue_source}")
         checkpoint()
@@ -647,7 +686,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             store.update(job_id, cues=cues)
             preserved = sum(1 for cue in cues if cue.get("nonverbal_filler"))
             log(f"Grouped {fragments} ASR fragment(s) into {len(cues)} utterance(s) for translation and voicing"
-                + (f"; {preserved} standalone hesitation(s) keep the original performance" if preserved else ""))
+                + (f"; {preserved} sung line(s), shout(s) or hesitation(s) keep the original performance" if preserved else ""))
         if any("adaptation_confidence" not in cue for cue in cues):
             update(37.2, "Adapting dialogue for meaning, timing, and natural speech")
             cues = adapt_dialogue(
@@ -701,6 +740,12 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         glossary = options.get("glossary") or {}
         def apply_glossary(text: str) -> str:
             spoken = str(text)
+            if mandarin.is_mandarin(target_language):
+                # Chinese has no word boundaries for \b to find.
+                if not glossary:
+                    return spoken
+                terms = "|".join(__import__('re').escape(term) for term in sorted(glossary, key=len, reverse=True))
+                return __import__('re').sub(terms, lambda match: str(glossary[match.group()]), spoken)
             for term, pronunciation in sorted(glossary.items(), key=lambda item: len(item[0]), reverse=True):
                 spoken = __import__('re').sub(
                     rf"\b{__import__('re').escape(term)}\b", pronunciation,
@@ -1208,7 +1253,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         final_qc["failures"] = evaluate_media_qc(final_qc, mastering)
         final_qc["passed"] = not final_qc["failures"]
         update(98.5, "Writing captions, cue data, edit list, and speaker stems")
-        exports = write_exports(folder, cues, matched, duration)
+        exports = write_exports(folder, cues, matched, duration, target_language)
         report_json, report_html = write_report(
             folder, job_id, cues, cue_qc, final_qc, (store.get(job_id) or {}).get("separation", {}),
         )
@@ -1292,6 +1337,16 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
         except subprocess.CalledProcessError:
             log("The embedded subtitle track is image-based or unreadable; using speech recognition")
     parsed = parse_srt(selected) if selected else []
+    (folder / "source-language.txt").write_text(str(options.get("source_language", "auto")), encoding="utf-8")
+    # A sidecar is timed to the whole film, an extracted track to the selected section.
+    subtitle_origin = float(options.get("range_start") or 0.0) if source_label.startswith("Sidecar") else 0.0
+    song_marks = singing.music_marks(selected) if selected and parsed else []
+    if parsed:
+        update(26.5, "Checking subtitle timing against the audio")
+        parsed, song_marks = synchronise_subtitles(parsed, song_marks, audio, folder, options, subtitle_origin,
+                                                   checkpoint, update, log)
+        if not parsed:
+            source_label = ""
     if parsed and source_label.startswith("Sidecar"):
         range_start = float(options.get("range_start") or 0.0)
         range_end = options.get("range_end")
@@ -1306,7 +1361,6 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
                                     "end": round(end - range_start, 3)})
             parsed = shifted
             source_label += " · trimmed to selected section"
-    (folder / "source-language.txt").write_text(str(options.get("source_language", "auto")), encoding="utf-8")
     checkpoint()
     update(28, "Building a source-language dialogue map with word timing")
     cues = transcribe_long_audio(audio, folder, options.get("whisper_model", "turbo"), checkpoint, update,
@@ -1315,17 +1369,12 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
     # looks_english() is the only language detector we have for subtitle text.
     if parsed and str(options.get("target_language", "English")) == "English" and looks_english(parsed, language):
         reconciled = reconcile_subtitles_with_asr(parsed, cues)
+        keep_songs(reconciled, folder, [(a - subtitle_origin, b - subtitle_origin) for a, b in song_marks], checkpoint, log)
         return reconciled, source_label + " · word-aligned to source speech"
     if parsed:
-        for cue in cues:
-            matching = [card for card in parsed if
-                        min(float(cue["end"]), float(card["end"])) -
-                        max(float(cue["start"]), float(card["start"])) > .05]
-            if matching:
-                evidence = " ".join(str(card["text"]) for card in matching)
-                cue["subtitle_source_evidence"] = evidence
-                cue["source"] = evidence
+        assign_subtitles_to_speech(parsed, cues)
         log("The subtitle wording is attached as translation evidence and ASR supplies word timing")
+    keep_songs(cues, folder, [(a - subtitle_origin, b - subtitle_origin) for a, b in song_marks], checkpoint, log)
     engine = cues[0].get("asr_engine", "Whisper Turbo fallback") if cues else "local ASR"
     return cues, f"{engine} source transcript" + (f" · guided by {source_label}" if source_label else "")
 
@@ -1514,6 +1563,94 @@ def transcribe_long_audio(audio: Path, folder: Path, model_name: str, checkpoint
     if code != 0 or not output.is_file():
         raise RuntimeError("Whisper dialogue-map worker failed: " + "\n".join(tail[-12:]))
     return json.loads(output.read_text(encoding="utf-8"))
+
+
+def synchronise_subtitles(parsed: list[dict], marks: list[tuple[float, float]], audio: Path, folder: Path, options: dict,
+                          origin: float, checkpoint: Callable, update: Callable, log: Callable
+                          ) -> tuple[list[dict], list[tuple[float, float]]]:
+    """Listen once without the subtitles, then move them to where their words were heard."""
+    probe_folder = folder / "subtitle-sync"
+    probe_folder.mkdir(exist_ok=True)
+    shutil.copyfile(folder / "source-language.txt", probe_folder / "source-language.txt")
+    whole = [{"start": 0.0, "end": audio_duration(audio)}]
+    heard = transcribe_long_audio(audio, probe_folder, options.get("whisper_model", "turbo"), checkpoint,
+                                  lambda value, stage: update(26.5, "Checking subtitle timing against the audio"),
+                                  subtitle_hints=whole)
+    words = [{**word, "start": float(word["start"]) + origin} for cue in heard for word in cue.get("words") or []]
+    report = subtitle_sync.measure_sync(parsed, words)
+    log(subtitle_sync.describe(report))
+    (folder / "subtitle-sync.json").write_text(json.dumps(
+        {key: value for key, value in report.items() if not key.startswith("_")}, indent=2), encoding="utf-8")
+    if report["status"] == "mismatch":
+        return [], []
+    moved = subtitle_sync.retime([{"start": a, "end": b} for a, b in marks], report)
+    return subtitle_sync.retime(parsed, report), [(item["start"], item["end"]) for item in moved]
+
+
+def keep_songs(cues: list[dict], folder: Path, marks: list[tuple[float, float]], checkpoint: Callable, log: Callable) -> None:
+    """Sung lines keep the original singer unless settings say otherwise."""
+    if settings.dub_songs == "dub":
+        for cue in cues:
+            cue.pop("keep_original", None)
+        return
+    if not singing.is_installed(settings.singing_model_dir):
+        log("The song detector is not installed; only songs marked in the subtitles keep their original audio")
+        return
+    soundtrack, scores_path = folder / "working-soundtrack-48k.flac", folder / "singing-scores.json"
+    if not scores_path.is_file():
+        mono = folder / "singing-16k.wav"
+        run("ffmpeg", "-y", "-v", "error", "-i", str(soundtrack), "-ac", "1", "-ar", "16000", str(mono))
+        try:
+            run(sys.executable, "-m", "app.services.singing", "--audio", str(mono),
+                "--model", str(settings.singing_model_dir), "--output", str(scores_path))
+        except (RuntimeError, subprocess.CalledProcessError) as exc:
+            log(f"Song detection was skipped: {str(exc)[-300:]}")
+            return
+        finally:
+            mono.unlink(missing_ok=True)
+    checkpoint()
+    regions = singing.song_regions([tuple(item) for item in json.loads(scores_path.read_text(encoding="utf-8"))], marks)
+    singing.mark_sung_cues(cues, regions)
+    count = sum(bool(cue.get("keep_original")) for cue in cues)
+    if regions:
+        log("Songs found at " + ", ".join(f"{format_duration(a)}–{format_duration(b)}" for a, b in regions)
+            + f"; {count} line(s) keep the original singing. Use Dub/Keep on a line to change one")
+
+
+def stereo_for_recovery(film_mix: Path, folder: Path) -> Path:
+    """HTDemucs and MelBand-RoFormer accept exactly two channels; old TV is mono, Blu-ray is 5.1.
+
+    Their output is only ever used as a mono dialogue candidate, so the delivered mix
+    keeps the source's own channel layout.
+    """
+    import soundfile as sf
+    channels = sf.info(str(film_mix)).channels
+    if channels == 2:
+        return film_mix
+    stereo = folder / "recovery-input-stereo.flac"
+    if not stereo.is_file():
+        partial = folder / "recovery-input-stereo.partial.flac"
+        convert = ["-af", "pan=stereo|c0=c0|c1=c0"] if channels == 1 else ["-ac", "2"]
+        run("ffmpeg", "-y", "-v", "error", "-i", str(film_mix), *convert, "-c:a", "flac", str(partial))
+        partial.replace(stereo)
+    return stereo
+
+
+def keyframe_at_or_before(source: Path, seconds: float) -> float:
+    """Where a stream copy starting at ``seconds`` will really begin."""
+    if seconds <= .001:
+        return 0.0
+    probe = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"{seconds:.3f}%+#1",
+         "-show_entries", "packet=pts_time:format=start_time", "-of", "json", str(source)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
+    ).stdout)
+    try:
+        origin = float(probe.get("format", {}).get("start_time") or 0.0)
+        found = float(probe["packets"][0]["pts_time"]) - origin
+    except (KeyError, IndexError, TypeError, ValueError):
+        return seconds                       # audio only: cuts are already precise
+    return round(found, 3) if 0 <= found <= seconds else seconds
 
 
 def prepare_asr_windows(audio: Path, folder: Path, subtitle_hints: list[dict]) -> list[dict]:
@@ -2074,21 +2211,34 @@ def remux(source: Path, audio: Path, output: Path, video_override: Path | None =
                 video_identity += ["-metadata:s:v:0", f"{key}={value}"]
         flags = [key for key, on in (probe_video.get("disposition") or {}).items() if on]
         video_identity += ["-disposition:v:0", "+".join(flags) if flags else "0"]
-    # Exactly one default audio track: the dub. Original audio tracks keep every other
-    # disposition flag; QC compares original streams ignoring the default flag on audio.
-    original_audio = [item for item in probe_media(source).get("streams", []) if item.get("codec_type") == "audio"]
+    # Exactly one default audio track. Original audio tracks keep every other disposition
+    # flag; QC compares original streams ignoring the default flag on audio.
+    source_streams = probe_media(source).get("streams", [])
+    original_audio = [item for item in source_streams if item.get("codec_type") == "audio"]
+    subtitles = [(item, codec) for item, codec in matroska_streams(source_streams) if item.get("codec_type") == "subtitle"]
+    subtitle_maps = [part for item, _ in subtitles for part in ("-map", f"0:{item['index']}")]
+    subtitle_codecs = [part for order, (_, codec) in enumerate(subtitles) if codec != "copy" for part in (f"-c:s:{order}", codec)]
+    dub_position = 1 if original_audio and settings.dub_audio_track == "second" else 0
+    default_position = 0        # the original when the dub is second, otherwise the dub
+    audio_maps: list[str] = []
     audio_dispositions: list[str] = []
-    for position, stream in enumerate(original_audio, 1):
+    for position, stream in enumerate(original_audio):
+        placed = position if position < dub_position else position + 1
+        if placed == dub_position + 1:
+            audio_maps += ["-map", "1:a:0"]
+        audio_maps += ["-map", f"0:{stream['index']}"]
         flags = [key for key, on in (stream.get("disposition") or {}).items() if on and key != "default"]
-        audio_dispositions += [f"-disposition:a:{position}", "+".join(flags) if flags else "0"]
+        if placed == default_position:
+            flags.insert(0, "default")
+        audio_dispositions += [f"-disposition:a:{placed}", "+".join(flags) if flags else "0"]
+    if len(original_audio) <= dub_position:
+        audio_maps += ["-map", "1:a:0"]
     run("ffmpeg", "-y", "-v", "error", *inputs,
-        "-map", video_map, "-map", "1:a:0", "-map", "0:a?", "-map", "0:s?", "-map", "0:d?", "-map", "0:t?",
-        "-map_metadata", "0", "-map_chapters", "0", "-c", "copy", *video_identity, *audio_dispositions,
-        "-metadata:s:a:0", f"language={iso2(target_language)}",
-        "-metadata:s:a:0", f"title={target_language} AI Dub · FLAC delivery master",
-        # The dub is the deliverable: flag it default so players pick it. The
-        # original tracks keep their own dispositions untouched (QC checks that).
-        "-disposition:a:0", "default", str(output))
+        "-map", video_map, *audio_maps, *subtitle_maps, "-map", "0:t?",
+        "-map_metadata", "0", "-map_chapters", "0", "-c", "copy", *subtitle_codecs, *video_identity, *audio_dispositions,
+        f"-metadata:s:a:{dub_position}", f"language={iso2(target_language)}",
+        f"-metadata:s:a:{dub_position}", f"title={target_language} {DUB_TRACK_MARKER}",
+        f"-disposition:a:{dub_position}", "default" if dub_position == default_position else "0", str(output))
 
 
 def format_duration(seconds: float) -> str:
@@ -2118,7 +2268,8 @@ def deliver_outputs(job: dict, output: Path, report_html: Path, exports: dict) -
         shutil.copy2(report_html, target / f"{stem}.qc.html")
     # Job-folder names are fixed for resume/invalidation; delivered names say what they are.
     delivered_names = {"dialogue": f"{stem}.{lang}.dialogue.flac", "mix": f"{stem}.{lang}.mix.flac",
-                       "srt": f"{stem}.{lang}.srt", "csv": f"{stem}.cues.csv", "edl": f"{stem}.cues.edl",
+                       "srt": f"{stem}.{lang}.srt", "pinyin": f"{stem}.{lang}.dub.pinyin.srt",
+                       "study": f"{stem}.{lang}.dub.study.srt", "csv": f"{stem}.cues.csv", "edl": f"{stem}.cues.edl",
                        "clips": f"{stem}.{lang}.clips.zip"}
     for kind, path in (exports or {}).items():
         source = Path(str(path))
@@ -2127,11 +2278,20 @@ def deliver_outputs(job: dict, output: Path, report_html: Path, exports: dict) -
     return target
 
 
-def write_exports(folder: Path, cues: list[dict], dialogue_dir: Path, duration: float) -> dict:
+def write_exports(folder: Path, cues: list[dict], dialogue_dir: Path, duration: float,
+                  target_language: str = "English") -> dict:
     export_dir = folder / "exports"; export_dir.mkdir(exist_ok=True)
     srt = export_dir / "dub.srt"
     write_srt([{"start": cue["start"], "end": cue["end"], "text": cue.get("english", "")}
                for cue in cues], srt)
+    study_files: dict[str, str] = {}
+    if mandarin.is_mandarin(target_language):
+        cards = mandarin.study_cards(cues)
+        write_srt(mandarin.render_cards(cards, ("hanzi",)), srt)
+        for kind, fields in (("pinyin", ("hanzi", "pinyin")), ("study", ("hanzi", "pinyin", "english"))):
+            path = export_dir / f"dub.{kind}.srt"
+            write_srt(mandarin.render_cards(cards, fields), path)
+            study_files[kind] = str(path)
     csv_path = export_dir / "cues.csv"
     fields = ("id", "start", "end", "speaker", "source", "faithful_translation", "english",
               "emotion", "needs_review", "review_reasons")
@@ -2162,13 +2322,15 @@ def write_exports(folder: Path, cues: list[dict], dialogue_dir: Path, duration: 
         speaker_files[str(speaker_id)] = str(path)
     clips = export_dir / "dub-clips.zip"
     with zipfile.ZipFile(clips, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        archive.write(srt, srt.name); archive.write(csv_path, csv_path.name); archive.write(edl, edl.name)
+        archive.write(srt, srt.name)
+        for path in study_files.values(): archive.write(path, Path(path).name)
+        archive.write(csv_path, csv_path.name); archive.write(edl, edl.name)
         for index in range(1, len(cues) + 1):
             path = dialogue_dir / f"{index:06d}.wav"
             if path.is_file(): archive.write(path, f"clips/{path.name}")
         for path in speaker_files.values():
             stem = Path(path)
             if stem.is_file(): archive.write(stem, f"speaker-stems/{stem.name}")
-    return {"srt": str(srt), "csv": str(csv_path), "edl": str(edl), "clips": str(clips),
+    return {"srt": str(srt), **study_files, "csv": str(csv_path), "edl": str(edl), "clips": str(clips),
             "speaker_stems": speaker_files,
             "mix": str(folder / "english-mix.flac"), "dialogue": str(folder / "english-dialogue.flac")}

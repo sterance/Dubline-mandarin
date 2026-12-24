@@ -11,6 +11,7 @@ from pathlib import Path
 import soundfile as sf
 
 from app.config import settings
+from app.services import mandarin
 from app.services.audio_fit import active_seconds, fit_audio
 from app.services.tts import IndexTTSEngine
 
@@ -25,12 +26,14 @@ def main() -> None:
     for index, item in enumerate(items):
         raw = Path(item["raw"])
         fitted = Path(item["fitted"])
+        language = item.get("language", "EN")
+        applied_factor: float | None = None      # unknown for a take resumed from disk
         if not raw.exists():
             vector = item.get("emotion_vector")
             emotion_audio = Path(item["emotion_audio"]) if item.get("emotion_audio") else None
-            engine.synthesize(
+            applied_factor = engine.synthesize(
                 item["text"], Path(item["reference"]), raw, float(item["target"]),
-                vector, float(item["emotion_strength"]), emotion_audio, item.get("language", "EN"),
+                vector, float(item["emotion_strength"]), emotion_audio, language,
                 bool(item.get("use_random", False)),
             )
         target = float(item["target"])
@@ -38,14 +41,24 @@ def main() -> None:
         active = active_seconds(raw)
         attempts = 1
         initial_error = max(0.0, active / target - 1.0)
-        if initial_error > 0.08:
+        retry_factor: float | None = None
+        retry_can_help = True
+        if mandarin.is_mandarin(language):
+            if applied_factor is None:
+                applied_factor = engine.plan_factor(item["text"], target, language)
+            else:
+                engine.mandarin_rate.observe(item["text"], applied_factor, active)
+            retry_factor = mandarin.corrected_factor(applied_factor, target, active)
+            # Already as fast as natural speech allows: the wording must change, not the speed.
+            retry_can_help = retry_factor < applied_factor - 0.01
+        if initial_error > 0.08 and retry_can_help:
             retry = raw.with_name(raw.stem + ".retry.wav")
             corrected_target = target * target / max(active, 0.1)
             engine.synthesize(
                 item["text"], Path(item["reference"]), retry, corrected_target,
                 item.get("emotion_vector"), float(item["emotion_strength"]),
                 Path(item["emotion_audio"]) if item.get("emotion_audio") else None,
-                item.get("language", "EN"), bool(item.get("use_random", False)),
+                language, bool(item.get("use_random", False)), duration_factor=retry_factor,
             )
             attempts = 2
             retry_duration = duration(retry); retry_active = active_seconds(retry)

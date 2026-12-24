@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import difflib
 import html
 import json
 import re
@@ -119,6 +120,26 @@ def extract_embedded(video: Path, stream: dict, output: Path) -> Path:
     return output
 
 
+_MATROSKA_SUBTITLES = {"subrip", "srt", "ass", "ssa", "webvtt", "text", "hdmv_pgs_subtitle", "hdmv_text_subtitle",
+                       "dvd_subtitle", "dvb_subtitle", "arib_caption"}
+
+
+def matroska_streams(streams: list[dict]) -> list[tuple[dict, str]]:
+    """The source streams an MKV can hold, each with its codec argument.
+
+    MP4 and MOV files often carry a chapter-title or timecode data track, and store text
+    subtitles in a form Matroska rejects.  FFmpeg refuses the whole file if either is copied.
+    """
+    kept = []
+    for stream in streams:
+        kind, codec = stream.get("codec_type"), str(stream.get("codec_name", ""))
+        if kind in {"video", "audio", "attachment"} or (kind == "subtitle" and codec in _MATROSKA_SUBTITLES):
+            kept.append((stream, "copy"))
+        elif kind == "subtitle" and codec == "mov_text":
+            kept.append((stream, "srt"))
+    return kept
+
+
 def normalize_sidecar(path: Path, output: Path, fps: float = 23.976) -> Path:
     if path.suffix.lower() == ".srt":
         return path
@@ -149,24 +170,78 @@ def parse_microdvd(path: Path, fps: float) -> list[dict]:
     return result
 
 
+# "♪ la la ♪", "## la la ##" and "# la la" mark singing; "#1" does not.
+SONG_MARK = re.compile(r"[♪♫]+|(?<!\w)#{2,}|(?<!\w)#(?=\s|$)")
+
+
+# Credits and adverts that subtitle sites insert as the first or last cards.
+_CREDIT = re.compile(r"(?i)(?:subtitles?|captions?|captioned|synced?|sync|corrected|corrections?|transcript|ripped|resync(?:ed)?)"
+                     r"[\w ,&]{0,30}\bby\b|opensubtitles|subscene|addic7ed|(?:https?://|www\.)\S+|\b\w+\.(?:org|com|net)\b")
+# Words that are only capitalised at the start of a sentence; scanners capitalise them at line starts.
+_LOWER = set("a after all an and are as at because before but by for from had has have if in into is it of on or our "
+             "over than that the their them then there they this to under until up was we were what when where which "
+             "while who why will with without you your surely".split())
+
+
+def read_text(path: Path) -> str:
+    """Decode a subtitle file whatever program wrote it."""
+    raw = path.read_bytes()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = raw.decode("utf-16", errors="replace")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _uncapitalise_wraps(lines: list[str]) -> list[str]:
+    """"a family / Of possums" -> "a family / of possums"."""
+    fixed = lines[:1]
+    for line in lines[1:]:
+        first = re.match(r"[A-Za-z']+", line)
+        if first and first.group().lower() in _LOWER and first.group()[0].isupper() and not first.group()[1:].isupper() \
+                and not re.search(r"[.!?:…\"”]\s*$", fixed[-1]):
+            line = line[0].lower() + line[1:]
+        fixed.append(line)
+    return fixed
+
+
 def parse_srt(path: Path) -> list[dict]:
-    content = path.read_text(encoding="utf-8-sig", errors="replace").replace("\r\n", "\n")
+    content = read_text(path)
     pattern = re.compile(
         r"(?:^|\n)(?:\d+\s*\n)?(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})[^\n]*\n(.*?)(?=\n\s*\n|\Z)",
         re.DOTALL,
     )
     cues = []
-    for match in pattern.finditer(content):
+    matches = list(pattern.finditer(content))
+    for number, match in enumerate(matches):
         start, end = timestamp(match.group(1)), timestamp(match.group(2))
         raw = re.sub(r"<[^>]+>|\{\\[^}]+\}", "", html.unescape(match.group(3)))
+        if (number < 3 or number >= len(matches) - 4) and _CREDIT.search(raw):
+            continue
         annotations = re.findall(r"\[([^\]]+)\]", raw)
-        raw = re.sub(r"\[[^\]]+\]", "", raw).replace("♪", " ")
+        raw = re.sub(r"\[[^\]]*\]|\([^)]*\)|(?m:^\s*[-–—]?\s*\*[^*\n]+\*\s*$)", "", raw)
+        # A scanned "1" is often followed by a stray space: "1 50 miles".
+        raw = re.sub(r"(?<![\d.,])1 (?=\d{1,3}\b(?! \d))", "1", raw)
         lines = [re.sub(r"\s+", " ", line).strip() for line in raw.splitlines()]
-        lines = [line for line in lines if line]
+        lines = [line for line in lines if re.search(r"\w", line)]      # drops lone "-", "##" and "♪"
+        lines = _uncapitalise_wraps(lines)
+        # "- A long line / that wraps / - Reply" is two speakers, not three.
+        if sum(bool(re.match(r"^[-–—]", line)) for line in lines) >= 2:
+            turns: list[str] = []
+            for line in lines:
+                if turns and not re.match(r"^[-–—]", line):
+                    turns[-1] += " " + line
+                else:
+                    turns.append(line)
+            lines = turns
         multi = len(lines) > 1 and sum(bool(re.match(r"^[-–—]", line)) for line in lines) >= 2
         values = lines if multi else [" ".join(lines)]
         for position, value in enumerate(values):
             value = value.strip(" -–—")
+            sung = bool(SONG_MARK.search(value))
             speaker = None
             label = re.match(r"^([A-Z][A-Z0-9 _.'-]{1,28}):\s*(.+)$", value)
             if label:
@@ -177,14 +252,15 @@ def parse_srt(path: Path) -> list[dict]:
                              "subtitle_speaker_hint": speaker,
                              "card_speaker_index": position if multi else 0,
                              "simultaneous_card": multi,
-                             "nonverbal_annotations": annotations})
+                             "nonverbal_annotations": annotations,
+                             **({"keep_original": True} if sung else {})})
     return cues
 
 
 def clean_text(value: str) -> str:
     value = re.sub(r"<[^>]+>", "", value)
     value = re.sub(r"\{\\[^}]+\}", "", value)
-    value = html.unescape(value).replace("\n", " ").replace("♪", " ")
+    value = SONG_MARK.sub(" ", html.unescape(value).replace("\n", " "))
     value = re.sub(r"\s+", " ", value).strip(" -–—")
     return value
 
@@ -219,3 +295,130 @@ def looks_english(cues: list[dict], language: str | None = None) -> bool:
     common = {"the", "a", "to", "and", "you", "i", "is", "it", "of", "that", "we", "in", "this", "what", "me", "my", "for", "on"}
     ascii_ratio = sum(char.isascii() for char in sample) / max(1, len(sample))
     return ascii_ratio > 0.93 and sum(word in common for word in words) >= max(2, len(words) // 35)
+
+
+def _plain_word(value: str) -> str:
+    return re.sub(r"[^\w]", "", str(value).lower())
+
+
+def _share_card(tokens: list[str], spoken: list[tuple[str, int]], owners: list[tuple[int, float]]) -> list[int]:
+    """Decide which speech cue says each word of one subtitle card.
+
+    ``spoken`` holds the recognised words near the card as (word, cue index); ``owners``
+    the overlapping cues in order with their overlap in seconds.
+    """
+    matcher = difflib.SequenceMatcher(None, [_plain_word(t) for t in tokens], [word for word, _ in spoken], autojunk=False)
+    assigned: list[int | None] = [None] * len(tokens)
+    for block in matcher.get_matching_blocks():
+        for offset in range(block.size):
+            if _plain_word(tokens[block.a + offset]):
+                assigned[block.a + offset] = spoken[block.b + offset][1]
+    known = [(position, cue) for position, cue in enumerate(assigned) if cue is not None]
+    if not known:
+        # Paraphrased beyond recognition: divide by speaking time, breaking at punctuation if close.
+        total, shares, start = sum(seconds for _, seconds in owners), [], 0
+        for order, (cue, seconds) in enumerate(owners):
+            remaining = len(tokens) - start
+            count = remaining if order == len(owners) - 1 else round(len(tokens) * seconds / max(total, .001))
+            stop = min(len(tokens), start + count)
+            if order < len(owners) - 1:
+                stop = next((i + 1 for i in sorted(range(start, len(tokens)), key=lambda i: abs(i + 1 - stop))
+                             if abs(i + 1 - stop) <= 2 and tokens[i][-1] in ".!?,;:…"), stop)
+            shares += [cue] * (stop - start)
+            start = stop
+        return shares
+    result = []
+    for position in range(len(tokens)):
+        before = next((item for item in reversed(known) if item[0] <= position), None)
+        after = next((item for item in known if item[0] >= position), None)
+        if before is None or after is None or before[1] == after[1]:
+            result.append((before or after)[1])
+        else:
+            # An unrecognised word between two cues belongs before the sentence break, else to the earlier cue.
+            gap = tokens[before[0]:position]
+            result.append(after[1] if any(token[-1] in ".!?…" for token in gap) else before[1])
+    return result
+
+
+def _look_alike(word: str) -> str:
+    """Collapse characters that scanners confuse, so "I'II" and "I'll" compare equal."""
+    word = re.sub(r"[^\w|]", "", str(word))
+    for wrong, right in (("rn", "m"), ("vv", "w")):
+        word = word.replace(wrong, right)
+    return re.sub(r"[Il1|]", "i", re.sub(r"[O0]", "o", word)).lower()
+
+
+def repair_from_speech(tokens: list[str], spoken: list[str]) -> list[str]:
+    """Fix scanning errors in subtitle words using the words actually heard at that moment.
+
+    Only spelling-equivalent fixes are made ("a way" -> "away", "I'II" -> "I'll").  Where the
+    subtitle and the recogniser really disagree, the subtitle wins.
+    """
+    label = re.match(r"^[A-Z][\w.']*:$", tokens[0]) if tokens else None
+    if label and len(tokens) > 2 and spoken and _plain_word(tokens[0]) not in {_plain_word(word) for word in spoken}:
+        tokens = tokens[1:]                       # "Marge: Look out" names the speaker
+    result: list[str] = []
+    matcher = difflib.SequenceMatcher(None, [_plain_word(t) for t in tokens], [_plain_word(w) for w in spoken], autojunk=False)
+    for kind, a, b, c, d in matcher.get_opcodes():
+        written, heard = tokens[a:b], spoken[c:d]
+        if kind == "replace" and len(written) > len(heard):
+            position = 0
+            for word in heard:                    # rejoin words the scanner split
+                size = next((n for n in range(2, len(written) - position + 1)
+                             if _plain_word("".join(written[position:position + n])) == _plain_word(word)), 0)
+                if size:
+                    first, *rest = written[position:position + size]
+                    written[position:position + size] = [first + "".join(rest)]
+                position += 1
+        elif kind == "replace" and len(written) == len(heard):
+            for index, (wrong, right) in enumerate(zip(written, heard)):
+                if _look_alike(wrong) == _look_alike(right):
+                    head, tail = re.match(r"^\W*", wrong).group(), re.search(r"[^\w|]*$", wrong).group()
+                    written[index] = head + re.sub(r"^\W+|\W+$", "", right) + tail
+        result += written
+    return result
+
+
+def assign_subtitles_to_speech(cards: list[dict], cues: list[dict]) -> None:
+    """Give each speech cue the subtitle words it actually speaks (in place).
+
+    One card often spans two speech cues, and one cue often spans two cards.  Every
+    subtitle word goes to exactly one cue, so no line is translated and voiced twice.
+    A cue that no subtitle word belongs to keeps its recognised text.
+    """
+    pieces: dict[int, list[tuple[float, int, str]]] = {}
+    sung: dict[int, set[bool]] = {}
+    for order, card in enumerate(cards):
+        start, end = float(card["start"]), float(card["end"])
+        owners = [(index, min(end, float(cue["end"])) - max(start, float(cue["start"]))) for index, cue in enumerate(cues)]
+        owners = [(index, overlap) for index, overlap in owners if overlap > .05]
+        tokens = str(card["text"]).split()
+        if not owners or not tokens:
+            continue
+        nearby = [(str(word.get("word", "")), index) for index, _ in owners for word in cues[index].get("words") or []
+                  if start - .6 <= (float(word["start"]) + float(word["end"])) / 2 <= end + .6]
+        nearby = [item for item in nearby if _plain_word(item[0])]
+        tokens = repair_from_speech(tokens, [word for word, _ in nearby])
+        if len(owners) == 1:
+            shares = [owners[0][0]] * len(tokens)
+        else:
+            spoken = [(_plain_word(word), index) for word, index in nearby]
+            shares = None
+            if card.get("simultaneous_card"):
+                # "- Hi. / - Hello." are two speakers' whole lines: never divide one between cues.
+                wanted = {_plain_word(token) for token in tokens}
+                score = lambda index: sum(1 for word, cue in spoken if cue == index and word in wanted)
+                fallback = min(int(card.get("card_speaker_index", 0)), len(owners) - 1)
+                best = max(range(len(owners)), key=lambda i: (score(owners[i][0]), i == fallback))
+                shares = [owners[best][0]] * len(tokens)
+            shares = shares or _share_card(tokens, spoken, owners)
+        for index in dict.fromkeys(shares):
+            text = " ".join(token for token, owner in zip(tokens, shares) if owner == index)
+            pieces.setdefault(index, []).append((start, order, text))
+            sung.setdefault(index, set()).add(bool(card.get("keep_original")))
+    for index, found in pieces.items():
+        evidence = " ".join(text for _, _, text in sorted(found))
+        cues[index]["subtitle_source_evidence"] = evidence
+        cues[index]["source"] = evidence
+        if sung[index] == {True}:
+            cues[index]["keep_original"] = True      # singing stays in the original language
