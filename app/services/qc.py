@@ -207,10 +207,7 @@ def inspect_cues(cues: list[dict], fitted_dir: Path) -> dict:
             detail = str(translation_qc.get("reason") or "meaning may differ from the source")
             reasons.append(f"independent translation QC failed: {detail}")
         if cue.get("overlapping_speech"):
-            if cue.get("overlap_source_preserved"):
-                reasons.append("simultaneous source speakers were preserved under the dominant English performance")
-            else:
-                reasons.append("overlapping speakers were not resolved into independent performances")
+            reasons.append("overlapping speakers were not resolved into independent performances")
 
         stretch_value = metrics.get("stretch_percent")
         stretch = abs(float(stretch_value)) if stretch_value is not None else 999.0

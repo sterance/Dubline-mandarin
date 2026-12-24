@@ -104,6 +104,9 @@ class Settings(BaseSettings):
     dub_diarization_batch_size: int = Field(default=4, ge=1, le=8)
     dub_diarization_cpu_threads: int = Field(default=8, ge=1, le=12)
     opencv_face_model_dir: Path = Path("vendor/opencv-face")
+    # Split voices from music and effects. Off = the dub track holds only the new voices: no music,
+    # no effects and none of the original speech.
+    dub_separation: bool = True
     # Songs keep the original performance ("keep") or are spoken by the dub voices ("dub").
     dub_songs: Literal["keep", "dub"] = "keep"
     singing_model_dir: Path = Path("vendor/ced-mini")

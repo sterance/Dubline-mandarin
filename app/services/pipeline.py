@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import settings
-from app.services import mandarin, singing, subtitle_sync
+from app.services import mandarin, singing, subtitle_script, subtitle_sync
 from app.services.cinematic import recover_roformer, recover_vocals, separate_cinematic_audio
 from app.services.analysis_cache import media_fingerprint, restore_json_artifact, store_json_artifact
 from app.services.gpu_safety import gpu_safety_summary, gpu_stage
@@ -436,6 +436,10 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             log(f"Seeded {copied} upstream artifact(s) from job {seed_job} (tier: {seed_tier}); those stages are reused, not re-run")
 
         audio_mode = options.get("audio_mode", "separate")
+        if audio_mode == "separate" and not settings.dub_separation:
+            # Bypass: understand and clone from the untouched soundtrack, deliver dub voices only.
+            audio_mode = options["audio_mode"] = "replace"
+            log("Voice/music separation is off (DUB_SEPARATION=0); the dub track contains only the new voices")
         background_stem: Path | None = None
         working_soundtrack = folder / "working-soundtrack-48k.flac"
         if not working_soundtrack.is_file():
@@ -582,7 +586,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             # pristine cinematic stem can be silent for distant/PA dialogue that was
             # deliberately recovered from the vocal model.
             analyze_performance(reference_audio, cues,
-                                film_mix if audio_mode == "separate" else source)
+                                working_soundtrack)
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
         if any("dialogue_leakage" not in cue for cue in cues):
             measure_dialogue_leakage(cues, reference_audio, background_stem)
@@ -670,7 +674,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         if not all(cue.get("utterance") for cue in cues):
             fragments = len(cues)
             cues = merge_into_utterances(cues)
-            if settings.entity_lexicon:
+            # Subtitle wording is final: only guessed transcripts need their names reconciled.
+            if settings.entity_lexicon and not any(cue.get("source_is_subtitle") for cue in cues):
                 # EXP-ENTITY-001: names as a program-level object — consensus spelling across
                 # all mentions (glossary/metadata as evidence), transcript rewritten before translation.
                 from app.services.entities import build_lexicon, canonicalize_cues, write_lexicon
@@ -680,7 +685,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 log(f"Title lexicon: {len(lexicon['entries'])} entit(y/ies), {rewrites} mention(s) canonicalized"
                     + ("; " + ", ".join(f"{e['canonical']}←{'/'.join(e['aliases'])}" for e in lexicon["entries"] if e["aliases"])[:300] if rewrites else ""))
             update(37.05, "Measuring source rhythm, pitch, pauses, and position per utterance")
-            analyze_performance(reference_audio, cues, film_mix if audio_mode == "separate" else source)
+            analyze_performance(reference_audio, cues, working_soundtrack)
             measure_dialogue_leakage(cues, reference_audio, background_stem)
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
             store.update(job_id, cues=cues)
@@ -1341,6 +1346,10 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
     # A sidecar is timed to the whole film, an extracted track to the selected section.
     subtitle_origin = float(options.get("range_start") or 0.0) if source_label.startswith("Sidecar") else 0.0
     song_marks = singing.music_marks(selected) if selected and parsed else []
+    if (parsed and str(options.get("source_language", "auto")) == "English" and looks_english(parsed, language)):
+        lines, script_note = cues_from_script(parsed, audio, folder, options, subtitle_origin, song_marks, checkpoint, update, log)
+        if lines:
+            return lines, f"{source_label} · {script_note}"
     if parsed:
         update(26.5, "Checking subtitle timing against the audio")
         parsed, song_marks = synchronise_subtitles(parsed, song_marks, audio, folder, options, subtitle_origin,
@@ -1348,18 +1357,8 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
         if not parsed:
             source_label = ""
     if parsed and source_label.startswith("Sidecar"):
-        range_start = float(options.get("range_start") or 0.0)
-        range_end = options.get("range_end")
-        if range_start > 0 or range_end is not None:
-            finish = float(range_end) if range_end is not None else float("inf")
-            shifted = []
-            for cue in parsed:
-                start = max(float(cue["start"]), range_start)
-                end = min(float(cue["end"]), finish)
-                if end > start:
-                    shifted.append({**cue, "start": round(start - range_start, 3),
-                                    "end": round(end - range_start, 3)})
-            parsed = shifted
+        if float(options.get("range_start") or 0.0) > 0 or options.get("range_end") is not None:
+            parsed = trim_to_section(parsed, subtitle_origin, options.get("range_end"))
             source_label += " · trimmed to selected section"
     checkpoint()
     update(28, "Building a source-language dialogue map with word timing")
@@ -1369,14 +1368,69 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
     # looks_english() is the only language detector we have for subtitle text.
     if parsed and str(options.get("target_language", "English")) == "English" and looks_english(parsed, language):
         reconciled = reconcile_subtitles_with_asr(parsed, cues)
-        keep_songs(reconciled, folder, [(a - subtitle_origin, b - subtitle_origin) for a, b in song_marks], checkpoint, log)
+        keep_songs(reconciled, folder, [(a - subtitle_origin, b - subtitle_origin) for a, b in song_marks], checkpoint, log,
+                   options.get("audio_mode") == "replace")
         return reconciled, source_label + " · word-aligned to source speech"
     if parsed:
         assign_subtitles_to_speech(parsed, cues)
         log("The subtitle wording is attached as translation evidence and ASR supplies word timing")
-    keep_songs(cues, folder, [(a - subtitle_origin, b - subtitle_origin) for a, b in song_marks], checkpoint, log)
+    keep_songs(cues, folder, [(a - subtitle_origin, b - subtitle_origin) for a, b in song_marks], checkpoint, log,
+               options.get("audio_mode") == "replace")
     engine = cues[0].get("asr_engine", "Whisper Turbo fallback") if cues else "local ASR"
     return cues, f"{engine} source transcript" + (f" · guided by {source_label}" if source_label else "")
+
+
+def trim_to_section(cards: list[dict], origin: float, finish: float | None) -> list[dict]:
+    """Move whole-film subtitle times onto the selected section's clock.
+
+    A card the cut leaves less than half of is dropped: its words are mostly not in the section.
+    """
+    limit = float(finish) if finish is not None else float("inf")
+    shifted = []
+    for card in cards:
+        start, end = max(float(card["start"]), origin), min(float(card["end"]), limit)
+        if end > start and end - start >= .5 * (float(card["end"]) - float(card["start"])):
+            shifted.append({**card, "start": round(start - origin, 3), "end": round(end - origin, 3)})
+    return shifted
+
+
+def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dict, origin: float,
+                     marks: list[tuple[float, float]], checkpoint: Callable, update: Callable, log: Callable
+                     ) -> tuple[list[dict], str]:
+    """Dialogue lines whose wording is the subtitle file's own; the audio only supplies timing.
+
+    Speech recognition is used for one thing: finding the offset of a file that does not fit.
+    Returns no lines when the file turns out to belong to a different video.
+    """
+    duration = audio_duration(audio)
+    finish = origin + duration
+
+    def timed_cards(cards: list[dict]) -> tuple[list[dict], list[list[dict]] | None]:
+        section = [card for card in trim_to_section(cards, origin, finish) if float(card["start"]) < duration]
+        if not section:
+            return [], None
+        try:
+            return section, subtitle_script.align_cards(section, audio, duration, folder, "English", checkpoint)
+        except RuntimeError as exc:
+            log(f"Subtitle lines keep the file's own times: {str(exc)[-300:]}")
+            return section, None
+
+    update(27, "Timing the subtitle lines against the audio")
+    cards, timed = timed_cards(parsed)
+    if timed is not None and subtitle_script.misplaced_share(cards, timed) > subtitle_script.MAX_MISPLACED:
+        log("The subtitle times do not fit this video; listening once to find the difference")
+        parsed, marks = synchronise_subtitles(parsed, marks, audio, folder, options, origin, checkpoint, update, log)
+        if not parsed:
+            return [], ""
+        cards, timed = timed_cards(parsed)
+    lines = subtitle_script.lines_from_cards(cards, timed, "English",
+                                             str(options.get("target_language", "English")) == "English", duration)
+    if not lines:
+        return [], ""
+    log(f"The subtitle file is the script: {len(lines)} line(s) use its exact wording; no speech was transcribed for them")
+    keep_songs(lines, folder, [(a - origin, b - origin) for a, b in marks], checkpoint, log,
+               options.get("audio_mode") == "replace")
+    return lines, "exact wording, timed to the speech" if timed is not None else "exact wording and times"
 
 
 def reconcile_subtitles_with_asr(subtitles: list[dict], asr: list[dict]) -> list[dict]:
@@ -1587,9 +1641,10 @@ def synchronise_subtitles(parsed: list[dict], marks: list[tuple[float, float]], 
     return subtitle_sync.retime(parsed, report), [(item["start"], item["end"]) for item in moved]
 
 
-def keep_songs(cues: list[dict], folder: Path, marks: list[tuple[float, float]], checkpoint: Callable, log: Callable) -> None:
-    """Sung lines keep the original singer unless settings say otherwise."""
-    if settings.dub_songs == "dub":
+def keep_songs(cues: list[dict], folder: Path, marks: list[tuple[float, float]], checkpoint: Callable, log: Callable,
+               voices_only: bool = False) -> None:
+    """Sung lines keep the original singer, unless settings say otherwise or no original audio is delivered."""
+    if voices_only or settings.dub_songs == "dub":
         for cue in cues:
             cue.pop("keep_original", None)
         return
@@ -1945,9 +2000,7 @@ def render_timeline(cues: list[dict], fitted_dir: Path, output: Path, duration: 
                 cursor += len(mono)
         fade = max(1, round(.025 * SAMPLE_RATE))
         for cue in cues:
-            if cue.get("overlapping_speech"):
-                cue["overlap_source_preserved"] = True
-                continue
+            # A second voice inside a line is no reason to leave the original language under the dub.
             if cue.get("nonverbal_filler"):
                 continue  # the original hesitation stays audible; its take is silence
             spans = [(float(word["start"]), float(word["end"])) for word in cue.get("words", [])

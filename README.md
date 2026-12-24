@@ -173,8 +173,10 @@ step that fails. Open your browser at **`http://127.0.0.1:8000`**.
 - Exports add `dub.pinyin.srt` (characters + pinyin) and `dub.study.srt` (characters + pinyin + original line).
 - The pronunciation glossary takes IndexTTS markup, e.g. `银行` → `银<行|HANG2>`. It fixes the voice and the pinyin together.
 - `DUB_AUDIO_TRACK=second` (default) keeps the original soundtrack first; `first` makes the dub the default track.
-- Subtitle files are used as downloaded: timing offsets, frame-rate differences and re-cuts are corrected against the
-  audio, scanning errors are repaired from the words actually heard, and a file for the wrong video is ignored.
+- An English subtitle file is the script: its wording is used exactly and only its timing is measured from the audio.
+  Speech is recognised only when the file's times do not fit, to correct offsets, frame-rate differences and re-cuts,
+  or to ignore a file for the wrong video. Without subtitles, speech recognition writes the lines.
+- `DUB_SEPARATION=0` skips splitting voices from music and effects; the dub track then holds only the new voices.
 - Songs are detected by ear and keep the original performance (`DUB_SONGS=dub` to change). **Keep** / **Dub** on a line in the
   review screen overrides one line.
 - `DUB_VISUAL_SPEAKERS=0` turns off face tracking, which is meant for live action.
