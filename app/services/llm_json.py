@@ -12,6 +12,12 @@ import json
 from typing import Any
 
 
+# One line of dialogue. A model writing Chinese sometimes ends the string with a curly quote
+# instead of the JSON one, so the string never closes and its notes, braces and emoji become
+# part of the "translation". Without those characters the plain quote is the only way to end.
+DIALOGUE = {"type": "string", "pattern": '^[^"\\\\“”{}\\x01-\\x1F]+$'}
+
+
 class StructuredOutputError(RuntimeError):
     pass
 

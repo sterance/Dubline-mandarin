@@ -12,7 +12,7 @@ from pathlib import Path
 
 from app.config import settings
 from app.services import mandarin
-from app.services.llm_json import StructuredOutputError, array_of, ask_json, number
+from app.services.llm_json import DIALOGUE, StructuredOutputError, array_of, ask_json, number
 
 
 # Words per VOICED second of our TTS engines, measured on core-v1 baseline-3 (p50 over
@@ -159,6 +159,22 @@ def plausible_length(source: str, translation: str) -> bool:
     return out <= 3 * src + 2 and out >= max(1, src // 4)
 
 
+def translate_line(llm, source: str, *prompts: str) -> str:
+    """Try each prompt in turn. One stubborn line must never stop a whole film."""
+    schema = {"type": "object", "properties": {"translation": DIALOGUE}, "required": ["translation"]}
+    for prompt in prompts:
+        try:
+            answer = ask_json(llm, prompt, schema, max_tokens=240, **SAMPLING)
+        except StructuredOutputError as exc:
+            print(json.dumps({"warning": f"line translation failed: {exc}"}), flush=True)
+            continue
+        translated = " ".join(str(answer.get("translation") or "").strip().strip('"').split())
+        if translated:
+            return translated
+    # The adaptation pass still tries this line, and translation QC flags it if it stays untranslated.
+    return source
+
+
 def faithful_pass(llm, cues: list[dict]) -> None:
     for batch in scene_batches(cues):
         untranslated = [index for index in batch if not cues[index].get("translation_is_target", True)]
@@ -175,16 +191,15 @@ def faithful_pass(llm, cues: list[dict]) -> None:
             # labels translations with the wrong line number (content shifted by one after
             # short fragments), which an id-based schema cannot detect.
             for index in untranslated:
-                single = ask_json(
-                    llm, f"""Translate ONE line of this film scene faithfully into idiomatic {TARGET_LABEL}.
+                source = cues[index].get("source", "")
+                translated = translate_line(
+                    llm, source, f"""Translate ONE line of this film scene faithfully into idiomatic {TARGET_LABEL}.
 Maintain names, terminology, facts, register, jokes, relationships and continuity with the scene.
 Do not shorten for timing and never romanize instead of translating. Translate only line {index}; never merge neighbouring lines into it.
 Scene:
 {numbered}
-Line {index} to translate: {cues[index].get('source', '')}""",
-                    {"type": "object", "properties": {"translation": {"type": "string"}}, "required": ["translation"]},
-                    max_tokens=240, **SAMPLING)
-                translated = " ".join(str(single.get("translation") or "").strip().strip('"').split())
+Line {index} to translate: {source}""",
+                    f"Translate to natural {TARGET_LABEL} only:\n{source}")
                 cues[index]["faithful_translation"] = translated
                 cues[index]["literal_translation"] = translated
                 cues[index]["english"] = translated
@@ -200,7 +215,7 @@ Scene:
 {numbered}"""
         schema = array_of({
             "type": "object",
-            "properties": {"line": {"type": "integer", "enum": untranslated}, "translation": {"type": "string"}},
+            "properties": {"line": {"type": "integer", "enum": untranslated}, "translation": DIALOGUE},
             "required": ["line", "translation"],
         }, "lines", min_items=len(untranslated), max_items=len(untranslated))
         answers: dict[int, str] = {}
@@ -216,11 +231,8 @@ Scene:
                 # drifting between neighbouring lines: translate this line on its own.
                 translated = None
             if not translated:
-                single = ask_json(
-                    llm, f"Translate to natural {TARGET_LABEL} only:\n{cues[index].get('source', '')}",
-                    {"type": "object", "properties": {"translation": {"type": "string"}}, "required": ["translation"]},
-                    max_tokens=200, **SAMPLING)
-                translated = str(single.get("translation") or "")
+                source = cues[index].get("source", "")
+                translated = translate_line(llm, source, f"Translate to natural {TARGET_LABEL} only:\n{source}")
             translated = " ".join(str(translated).strip().strip('"').split())
             cues[index]["faithful_translation"] = translated
             cues[index]["literal_translation"] = translated
@@ -264,7 +276,7 @@ Scene context:
         names = ("natural", "shorter", "lip_compatible", "rhythmic", "literal_short", "idiomatic_short")
         try:
             versions = ask_json(llm, prompt, {
-                "type": "object", "properties": {name: {"type": "string"} for name in names},
+                "type": "object", "properties": {name: DIALOGUE for name in names},
                 "required": list(names)}, max_tokens=640 if mandarin.is_mandarin(TARGET) else 320, **SAMPLING)
         except StructuredOutputError:
             versions = {}
