@@ -14,6 +14,7 @@ from app.config import settings
 from app.services import mandarin
 from app.services.audio_fit import active_seconds, fit_audio
 from app.services.tts import IndexTTSEngine
+from app.services.worker_profile import report_timers, timed
 
 
 def main() -> None:
@@ -31,11 +32,14 @@ def main() -> None:
         if not raw.exists():
             vector = item.get("emotion_vector")
             emotion_audio = Path(item["emotion_audio"]) if item.get("emotion_audio") else None
-            applied_factor = engine.synthesize(
-                item["text"], Path(item["reference"]), raw, float(item["target"]),
-                vector, float(item["emotion_strength"]), emotion_audio, language,
-                bool(item.get("use_random", False)),
-            )
+            if engine.mode != "preview":
+                engine._load()               # so that loading is not counted as voicing
+            with timed("first_takes"):
+                applied_factor = engine.synthesize(
+                    item["text"], Path(item["reference"]), raw, float(item["target"]),
+                    vector, float(item["emotion_strength"]), emotion_audio, language,
+                    bool(item.get("use_random", False)),
+                )
         target = float(item["target"])
         actual = duration(raw)
         active = active_seconds(raw)
@@ -54,12 +58,13 @@ def main() -> None:
         if initial_error > 0.08 and retry_can_help:
             retry = raw.with_name(raw.stem + ".retry.wav")
             corrected_target = target * target / max(active, 0.1)
-            engine.synthesize(
-                item["text"], Path(item["reference"]), retry, corrected_target,
-                item.get("emotion_vector"), float(item["emotion_strength"]),
-                Path(item["emotion_audio"]) if item.get("emotion_audio") else None,
-                language, bool(item.get("use_random", False)), duration_factor=retry_factor,
-            )
+            with timed("second_takes_to_fit_the_time"):
+                engine.synthesize(
+                    item["text"], Path(item["reference"]), retry, corrected_target,
+                    item.get("emotion_vector"), float(item["emotion_strength"]),
+                    Path(item["emotion_audio"]) if item.get("emotion_audio") else None,
+                    language, bool(item.get("use_random", False)), duration_factor=retry_factor,
+                )
             attempts = 2
             retry_duration = duration(retry); retry_active = active_seconds(retry)
             if max(0.0, retry_active / target - 1.0) < initial_error:
@@ -81,7 +86,9 @@ def main() -> None:
                           "cue_index": int(item.get("cue_index", index)),
                           "raw_duration": round(actual, 4), **metrics, "attempts": attempts}), flush=True)
         if engine.mode != "preview":
-            time.sleep(settings.dub_gpu_line_cooldown_seconds)
+            with timed("deliberate_pauses_between_lines"):
+                time.sleep(settings.dub_gpu_line_cooldown_seconds)
+    report_timers()
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)

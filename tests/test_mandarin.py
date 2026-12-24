@@ -51,7 +51,7 @@ LINES = [("最后一个甜甜圈是你吃的吗？", 2.6), ("我十分钟后就�
 @pytest.mark.parametrize("true_rate", [4.0, 4.8, 5.8])
 def test_mandarin_lines_fit_their_slots_at_natural_speed(fake_voice, capsys, true_rate):
     fake_voice(LINES, true_rate)
-    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{"progress"')]
     assert len(events) == len(LINES)
     for event in events:
         assert event["stretch_percent"] <= 8.0, event

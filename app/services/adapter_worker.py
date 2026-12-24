@@ -12,7 +12,8 @@ from pathlib import Path
 
 from app.config import settings
 from app.services import mandarin
-from app.services.llm_json import DIALOGUE, StructuredOutputError, array_of, ask_json, number
+from app.services.llm_json import DIALOGUE, REQUESTS, StructuredOutputError, array_of, ask_json, number
+from app.services.worker_profile import mark, report_timers, timed
 
 
 # Words per VOICED second of our TTS engines, measured on core-v1 baseline-3 (p50 over
@@ -137,7 +138,8 @@ Candidates:
         "required": ["index", "adequacy", "terminology", "register"],
     }, "scores", min_items=len(values), max_items=len(values))
     try:
-        scored = ask_json(llm, prompt, schema, max_tokens=60 + 40 * len(values), **SAMPLING)["scores"]
+        scored = ask_json(llm, prompt, schema, max_tokens=60 + 40 * len(values),
+                          purpose="scoring the versions of a line", **SAMPLING)["scores"]
     except StructuredOutputError:
         return []
     return [{"index": int(item["index"]), "adequacy": number(item.get("adequacy")),
@@ -164,7 +166,7 @@ def translate_line(llm, source: str, *prompts: str) -> str:
     schema = {"type": "object", "properties": {"translation": DIALOGUE}, "required": ["translation"]}
     for prompt in prompts:
         try:
-            answer = ask_json(llm, prompt, schema, max_tokens=240, **SAMPLING)
+            answer = ask_json(llm, prompt, schema, max_tokens=240, purpose="translating a line", **SAMPLING)
         except StructuredOutputError as exc:
             print(json.dumps({"warning": f"line translation failed: {exc}"}), flush=True)
             continue
@@ -220,7 +222,8 @@ Scene:
         }, "lines", min_items=len(untranslated), max_items=len(untranslated))
         answers: dict[int, str] = {}
         try:
-            for item in ask_json(llm, prompt, schema, max_tokens=200 + 120 * len(untranslated), **SAMPLING)["lines"]:
+            for item in ask_json(llm, prompt, schema, max_tokens=200 + 120 * len(untranslated),
+                                 purpose="translating a scene", **SAMPLING)["lines"]:
                 answers.setdefault(int(item["line"]), str(item.get("translation") or ""))
         except StructuredOutputError:
             pass
@@ -277,7 +280,8 @@ Scene context:
         try:
             versions = ask_json(llm, prompt, {
                 "type": "object", "properties": {name: DIALOGUE for name in names},
-                "required": list(names)}, max_tokens=640 if mandarin.is_mandarin(TARGET) else 320, **SAMPLING)
+                "required": list(names)}, max_tokens=640 if mandarin.is_mandarin(TARGET) else 320,
+                purpose="writing versions of a line", **SAMPLING)
         except StructuredOutputError:
             versions = {}
         candidates = list(dict.fromkeys(
@@ -342,8 +346,13 @@ def main() -> None:
     gpu_layers = settings.dub_llama_gpu_layers
     llm = Llama(model_path=spec["model"], n_ctx=8192, n_batch=512, n_threads=10, seed=int(os.getenv("DUB_SEED", "1247")),
                 n_threads_batch=12, n_gpu_layers=gpu_layers, verbose=False)
-    faithful_pass(llm, cues)
-    adaptation_pass(llm, cues, args.output)
+    mark("model loaded")
+    with timed("translating_every_line"):
+        faithful_pass(llm, cues)
+    with timed("fitting_lines_to_their_time"):
+        adaptation_pass(llm, cues, args.output)
+    report_timers()
+    mark("requests", requests=REQUESTS)
     for cue in cues:
         cue.setdefault("faithful_translation", cue.get("literal_translation") or cue.get("english", ""))
         cue.setdefault("adapted_dialogue", cue.get("english", ""))

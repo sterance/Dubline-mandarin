@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from app.config import settings
+from app.services import profiler
 
 
 _lock = threading.RLock()
@@ -126,9 +127,11 @@ def gpu_stage(folder: Path, stage: str, checkpoint: Callable[[], None],
         # legitimate second GPU stage can be entering concurrently.
         stale = state.get("status") in {"active", "canary", "unsafe"}
         if stale or not state.get("last_canary_at"):
-            _canary(path, checkpoint)
+            with profiler.overhead("graphics card safety probe"):
+                _canary(path, checkpoint)
             state = _read_state(path)
-        health = query_nvidia()
+        with profiler.overhead("graphics card check before a stage"):
+            health = query_nvidia()
         if health["free_mb"] < minimum_free_mb:
             raise RuntimeError(
                 f"CUDA stage '{stage}' needs {minimum_free_mb} MB free, but only "
@@ -146,7 +149,8 @@ def gpu_stage(folder: Path, stage: str, checkpoint: Callable[[], None],
         finally:
             if succeeded:
                 try:
-                    health_after = _cooldown(checkpoint)
+                    with profiler.overhead("graphics card cool-down after a stage"):
+                        health_after = _cooldown(checkpoint)
                 except BaseException:
                     _write_state(path, {"status": "interrupted", "boot_token": _boot_token(),
                                         "stage": stage, "interrupted_at": time.time(),

@@ -10,6 +10,7 @@ from typing import Callable
 
 from app.config import settings
 from app.services import mandarin
+from app.services.worker_profile import mark
 from app.services.subprocess_control import controlled_lines, terminate_process
 
 
@@ -92,6 +93,7 @@ class IndexTTSEngine:
                 cfg_path=str(model_dir / "config.yaml"), model_dir=str(model_dir),
                 use_bf16=True, use_cuda_kernel=False, use_deepspeed=False, use_qwen_emo=False,
             )
+            mark("model loaded")
             return self._model
 
     def synthesize(self, text: str, reference_audio: Path, output: Path, target_seconds: float,

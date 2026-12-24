@@ -5,6 +5,9 @@ import subprocess
 import threading
 from collections.abc import Callable, Iterator
 
+from app.services import profiler
+from app.services.worker_profile import PREFIX
+
 
 def terminate_process(process: subprocess.Popen) -> None:
     """Stop a model child predictably, escalating only after a grace period."""
@@ -41,6 +44,7 @@ def controlled_lines(process: subprocess.Popen, checkpoint: Callable[[], None],
 
     reader = threading.Thread(target=drain, name="model-output-drain", daemon=True)
     reader.start()
+    program = profiler.watch(process.args)
     reached_eof = False
     try:
         while True:
@@ -55,6 +59,9 @@ def controlled_lines(process: subprocess.Popen, checkpoint: Callable[[], None],
             if value is None:
                 reached_eof = True
                 break
+            profiler.program_line(program, value)
+            if value.startswith(PREFIX):
+                continue
             yield value
     except BaseException:
         terminate_process(process)
@@ -63,5 +70,6 @@ def controlled_lines(process: subprocess.Popen, checkpoint: Callable[[], None],
         if not reached_eof:
             terminate_process(process)
         reader.join(timeout=2)
+        profiler.program_done(program)
         if process.poll() is not None and process.stdout:
             process.stdout.close()

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import settings
+from app.services import profiler
 
 
 def _terminate(process: subprocess.Popen) -> None:
@@ -30,6 +31,7 @@ def _worker(command: list[str], outputs: list[Path], label: str,
         encoding="utf-8", errors="replace", bufsize=1,
     )
     tail: list[str] = []
+    program = profiler.watch(command)
     try:
         assert process.stdout is not None
         lines: queue.Queue[str | None] = queue.Queue()
@@ -52,6 +54,7 @@ def _worker(command: list[str], outputs: list[Path], label: str,
                 continue
             if line is None:
                 break
+            profiler.program_line(program, line)
             tail.append(line.rstrip()); tail = tail[-20:]
             try:
                 event = json.loads(line)
@@ -73,6 +76,7 @@ def _worker(command: list[str], outputs: list[Path], label: str,
         raise
     finally:
         _terminate(process)
+        profiler.program_done(program)
         if process.stdout:
             process.stdout.close()
 

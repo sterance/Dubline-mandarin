@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import settings
-from app.services import mandarin, output as saving, singing, subtitle_script, subtitle_sync
+from app.services import mandarin, output as saving, profiler, singing, subtitle_script, subtitle_sync
 from app.services.cinematic import recover_roformer, recover_vocals, separate_cinematic_audio
 from app.services.analysis_cache import media_fingerprint, restore_json_artifact, store_json_artifact
 from app.services.gpu_safety import gpu_safety_summary, gpu_stage
@@ -244,13 +244,16 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         return accumulated_active + max(0.0, time.time() - run_started_at)
 
     def update(progress: float, stage: str, **extra) -> dict:
-        return store.update(job_id, status="processing", progress=round(progress, 1), stage=stage, **extra)
+        profiler.stage(stage, progress)
+        with profiler.overhead("saving progress to the job database"):
+            return store.update(job_id, status="processing", progress=round(progress, 1), stage=stage, **extra)
 
     def log(message: str) -> None:
         store.append_log(job_id, message)
 
     def checkpoint() -> None:
-        current = store.get(job_id) or {}
+        with profiler.overhead("checking for pause or cancel"):
+            current = store.get(job_id) or {}
         action = current.get("control")
         if action == "pause":
             raise PipelinePause()
@@ -258,6 +261,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             raise PipelineCancel()
 
     _run_context.checkpoint = checkpoint
+    profiler.start(job)
     try:
         checkpoint()
         preflight = inspect_system()
@@ -1282,6 +1286,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         store.update(job_id, exports=exports)
         log(f"Finished the dubbed Matroska video; QC flagged {cue_qc['flagged_count']} line(s) "
             f"and {len(final_qc['failures'])} delivery issue(s)")
+        profiler.stage("Saving the finished dub", 100)
         try:
             delivered = save_result(job, output, report_html, exports, final_qc["passed"], log)
         except (OSError, saving.CannotSave) as exc:
@@ -1310,6 +1315,12 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         log(f"Pipeline stopped: {type(exc).__name__}: {exc}")
     finally:
         _run_context.checkpoint = None
+        try:
+            performance_log = profiler.finish(store.get(job_id))
+            if performance_log:
+                log(f"Saved the performance log to {performance_log}")
+        except Exception:
+            pass                                 # measuring must never decide how a run ends
 
 
 def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, options: dict,

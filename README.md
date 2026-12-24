@@ -181,6 +181,8 @@ step that fails. Open your browser at **`http://127.0.0.1:8000`**.
   review screen overrides one line.
 - The page saves each dub to an output folder, alongside the original, or in place of it. Replacing needs the full
   duration and a file that passes its checks; the original goes to the Recycle Bin.
+- Every run saves a performance log in `<output folder>/performance-logs`: a readable `.txt` with the longest stages
+  first, and a `.json` with every measurement. Logs hold timings and settings, not dialogue.
 - `DUB_VISUAL_SPEAKERS=0` turns off face tracking, which is meant for live action.
 
 ### Sending a video to a remote Dubline server

@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 
 from app.config import settings
-from app.services.llm_json import StructuredOutputError, array_of, ask_json, number
+from app.services.llm_json import REQUESTS, StructuredOutputError, array_of, ask_json, number
+from app.services.worker_profile import mark
 
 
 def main() -> None:
@@ -21,6 +22,7 @@ def main() -> None:
     gpu_layers = settings.dub_llama_gpu_layers
     llm = Llama(model_path=spec["model"], n_ctx=8192, n_batch=512, n_threads=10, seed=int(os.getenv("DUB_SEED", "1247")),
                 n_threads_batch=12, n_gpu_layers=gpu_layers, verbose=False)
+    mark("model loaded")
     results = []
     # Keep every prompt well below the 8k context even when subtitle cards contain
     # long SDH/translator notes.  Fixed ten-line batches could silently truncate
@@ -64,6 +66,7 @@ Pass only when adequacy >= 0.78, names >= 0.85, and no material omission/additio
         valid: dict[int, dict] = {}
         try:
             for item in ask_json(llm, prompt, schema, max_tokens=120 + 90 * len(ids),
+                                 purpose="checking translations",
                                  temperature=settings.translation_qc_temperature,
                                  top_p=settings.translation_qc_top_p)["verdicts"]:
                 valid.setdefault(int(item["id"]), item)
@@ -84,6 +87,7 @@ Pass only when adequacy >= 0.78, names >= 0.85, and no material omission/additio
         args.output.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps({"progress": min(1.0, completed / max(1, len(cues))),
                           "index": completed - 1}), flush=True)
+    mark("requests", requests=REQUESTS)
 
 
 if __name__ == "__main__":
