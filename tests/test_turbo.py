@@ -14,19 +14,20 @@ from app.services.early_translation import EarlyTranslation, merge_by_sentence
 from app.store import JobStore
 
 
-@pytest.fixture
-def turbo(monkeypatch):
-    """Exactly what .env.turbo switches on."""
-    lines = (BASE_DIR / ".env.turbo").read_text(encoding="utf-8").splitlines()
+@pytest.fixture(params=["turbo", "middle"])
+def shortcuts(monkeypatch, request):
+    """Exactly what .env.turbo or .env.middle switches on."""
+    lines = (BASE_DIR / f".env.{request.param}").read_text(encoding="utf-8").splitlines()
     values = dict(line.lower().split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
     chosen = Settings(_env_file=None, **values)
     for name in values:
         assert name in Settings.model_fields, name       # a misspelt switch would silently do nothing
         if name != "dub_delivery_dir":
             monkeypatch.setattr(settings, name, getattr(chosen, name))
+    return request.param
 
 
-def test_a_whole_dub_runs_on_the_turbo_settings(tmp_path, monkeypatch, turbo):
+def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortcuts):
     film = tmp_path / "Invented film.mkv"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=160x120:r=10:d=14", "-f", "lavfi", "-i",
                     "sine=f=220:d=14", "-c:v", "mpeg4", "-c:a", "aac", str(film)], check=True)
@@ -36,15 +37,23 @@ def test_a_whole_dub_runs_on_the_turbo_settings(tmp_path, monkeypatch, turbo):
                       encoding="utf-8")
     unused = lambda *a, **k: pytest.fail("this step should have been skipped")
     for name in ("detect_language", "validate_translations", "analyze_context_emotions", "backtranscribe_lines",
-                 "score_speaker_similarity", "synthesize_qwen_fallback", "match_acoustics", "measured_lufs"):
+                 "score_speaker_similarity", "synthesize_qwen_fallback", "measured_lufs"):
         monkeypatch.setattr(pipeline, name, unused)
-    monkeypatch.setattr(pipeline.subtitle_script, "align_cards", unused)
+    middle, matched, timed = shortcuts == "middle", [], []
+    match = pipeline.match_acoustics
+    monkeypatch.setattr(pipeline, "match_acoustics", (lambda *a: (matched.append(1), match(*a))[1]) if middle else unused)
+
+    def align(cards, *rest):
+        timed.append(len(cards))
+        return [[{"word": word, "start": card["start"] + .1 + n * .2, "end": card["start"] + .3 + n * .2, "probability": 1.0}
+                 for n, word in enumerate(card["text"].split())] for card in cards]
+    monkeypatch.setattr(pipeline.subtitle_script, "align_cards", align if middle else unused)
     monkeypatch.setattr(pipeline, "inspect_system", lambda: {"cuda": True})
     monkeypatch.setattr(pipeline, "gpu_stage", lambda *a, **k: nullcontext())
     prepared = []
     monkeypatch.setattr(pipeline, "prepare_voice_worker", lambda: prepared.append(1))
     monkeypatch.setattr(pipeline, "diarize", lambda *a: {"version": 2, "exclusive_diarization": [
-        {"start": 1, "end": 4, "speaker": "A"}, {"start": 5, "end": 5.9, "speaker": "B"}, {"start": 8, "end": 10, "speaker": "A"}]})
+        {"start": 1, "end": 4, "speaker": "A"}, {"start": 5, "end": 5.45 if middle else 5.9, "speaker": "B"}, {"start": 8, "end": 10, "speaker": "A"}]})
     translated, voiced = [], []
 
     def translate(cues, folder, progress, checkpoint, target_language):
@@ -78,7 +87,10 @@ def test_a_whole_dub_runs_on_the_turbo_settings(tmp_path, monkeypatch, turbo):
     # Nothing is flagged because a check was skipped; the second speaker really is uncertain.
     assert [cue["review_reasons"] for cue in job["cues"]] == [[], ["speaker identity is uncertain"], []]
     assert [cue["speaker_id"] for cue in job["cues"]] == [1, 2, 1]
-    assert all(item["emotion_audio"] is None and item["emotion_vector"] is None for item in voiced)
+    assert all(item["emotion_vector"] is None for item in voiced)
+    assert all((item["emotion_audio"] is not None) == middle for item in voiced)
+    assert timed == ([4] if middle else []) and matched == ([1] if middle else [])
+    assert "speaker-references" not in voiced[1]["reference"]        # an uncertain speaker keeps the line's own voice
     assert prepared == [1]
     delivered = {path.name for path in (tmp_path / "finished").rglob("*") if path.is_file()}
     assert {"Invented film.chinese.dub.mkv", "Invented film.chinese.srt"} <= delivered
@@ -140,6 +152,31 @@ def test_plain_translation_is_one_short_request_per_line(monkeypatch):
     assert "response_format" not in model.prompts[0][1] and "response_format" in model.prompts[2][1]
     shared = "Film scene, for context only:\nThe kettle is blue.\nOh!\nBring me the ladder."
     assert all(prompt.startswith(shared) for prompt, _ in model.prompts[:2])         # so the model reads the scene once
+
+
+def test_only_a_line_that_cannot_fit_is_shortened(monkeypatch):
+    monkeypatch.setattr(adapter_worker, "TARGET", "Chinese")
+    monkeypatch.setattr(adapter_worker, "TARGET_LABEL", "Simplified Chinese")
+    monkeypatch.setattr(settings, "dub_shorten_only_misfits", True)
+
+    def lines():
+        return [{"start": 0, "end": 3, "source": "The kettle is blue.", "english": "x", "translation_is_target": False},
+                {"start": 3, "end": 3.8, "source": "Bring me the long ladder now.", "english": "x", "translation_is_target": False}]
+    long = "请你现在马上就把那架长梯子拿过来给我"
+    cues, model = lines(), Model(("水壶是蓝色的。", "stop"), (long, "stop"), ("把长梯拿来", "stop"))
+    adapter_worker.plain_pass(model, cues)
+    assert [cue["english"] for cue in cues] == ["水壶是蓝色的。", "把长梯拿来"] and cues[1]["faithful_translation"] == long
+    assert "at most" not in model.prompts[0][0] and len(model.prompts) == 3
+    # A "shorter" line that is cut off or no shorter is not used.
+    for answer in ((long + "吧", "stop"), ("把长梯", "length"), ("", "stop")):
+        cues = lines(); adapter_worker.plain_pass(Model(("水壶是蓝色的。", "stop"), (long, "stop"), answer), cues)
+        assert cues[1]["english"] == long
+
+
+def test_a_line_may_use_part_of_the_silence_after_it():
+    cues = [{"start": 0, "end": 1}, {"start": 1.25, "end": 2}, {"start": 9, "end": 10}]
+    assert adapter_worker.room_for(cues, 0) == pytest.approx(1.1)
+    assert adapter_worker.room_for(cues, 1) == pytest.approx(.75 * 1.45)
 
 
 def test_groups_hold_similar_lines_and_every_line_once():

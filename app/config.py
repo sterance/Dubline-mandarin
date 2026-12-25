@@ -189,6 +189,7 @@ class Settings(BaseSettings):
     dub_align_subtitles: bool = True          # off: lines keep the subtitle file's own times
     dub_early_translation: bool = False       # translate while speakers are being identified
     dub_plain_translation: bool = False       # one short plain-text request per line, already sized to its time
+    dub_shorten_only_misfits: bool = False    # with plain translation: no length limit, shorten only what cannot fit
     dub_fit_wording: bool = True              # write and score several versions of lines that do not fit
     dub_rewrite_misfits: bool = True          # rewrite and re-voice lines whose take does not fit
     dub_check_translation: bool = True        # second language model judges every line

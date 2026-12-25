@@ -71,3 +71,4 @@ venv.bak/
 *.wav
 *.webm
 STATUS.md
+.env.previous

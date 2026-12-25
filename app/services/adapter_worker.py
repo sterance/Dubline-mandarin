@@ -191,6 +191,35 @@ def plain_answer(text: str) -> str:
     return ""
 
 
+def room_for(cues: list[dict], index: int) -> float:
+    """Seconds a line may last: its own time, plus some of the silence before the next line."""
+    own = max(0.3, float(cues[index]["end"]) - float(cues[index]["start"]))
+    following = float(cues[index + 1]["start"]) if index + 1 < len(cues) else float("inf")
+    return own + min(max(0.0, following - float(cues[index]["end"]) - 0.15), own * 0.45)
+
+
+def shortened(llm, scene: str, source: str, translated: str, room: float) -> str:
+    """A shorter wording when the voice could not say this one in time, otherwise the line unchanged."""
+    if not mandarin.is_mandarin(TARGET) or predicted_seconds(translated) <= room * 1.1:
+        return translated
+    size = max(2, round(room * 1.1 * mandarin.NATURAL_RATE))
+    if size >= mandarin.syllables(translated):
+        return translated
+    prompt = (f"Film scene, for context only:\n{scene}\n\nThis {TARGET_LABEL} dubbing line is too long to say in time. "
+              f"Say the same thing in about {size} Chinese characters. Keep who does what, names, numbers, and whether it "
+              f"is a question or a denial. Output only the shorter line, with no explanation.\n"
+              f"English: {source}\nLine: {translated}")
+    began = time.perf_counter()
+    response = llm.create_chat_completion(messages=[{"role": "user", "content": prompt}],
+                                          max_tokens=max(32, size * 4), **SAMPLING)
+    count_request("shortening a line", response, time.perf_counter() - began)
+    shorter = plain_answer(response["choices"][0]["message"]["content"])
+    if (response["choices"][0].get("finish_reason") == "length" or not plausible_length(source, shorter)
+            or mandarin.syllables(shorter) >= mandarin.syllables(translated)):
+        return translated
+    return shorter
+
+
 def plain_pass(llm, cues: list[dict]) -> None:
     """Turbo: one short request per line, sized to its time, without the slow answer format.
 
@@ -209,7 +238,11 @@ def plain_pass(llm, cues: list[dict]) -> None:
             source = str(cue["source"])
             seconds = max(0.3, float(cue["end"]) - float(cue["start"]))
             size = max(4, round(seconds * mandarin.NATURAL_RATE * 1.15))
-            limit = f" Use at most {size} Chinese characters." if mandarin.is_mandarin(TARGET) else ""
+            natural = settings.dub_shorten_only_misfits
+            limit = f" Use at most {size} Chinese characters." if mandarin.is_mandarin(TARGET) and not natural else ""
+            if natural:
+                limit = " It is spoken by a character: translate it, do not answer it. Keep its full meaning and add nothing."
+                size = max(size, 2 * len(source.split()) + 8)
             prompt = (f"Film scene, for context only:\n{scene}\n\nTranslate the line below into natural, idiomatic "
                       f"{TARGET_LABEL} for dubbing.{limit} Output only the translation, on one line, with no explanation.\n"
                       f"Line: {source}")
@@ -220,8 +253,10 @@ def plain_pass(llm, cues: list[dict]) -> None:
             translated = plain_answer(response["choices"][0]["message"]["content"])
             if response["choices"][0].get("finish_reason") == "length" or not plausible_length(source, translated):
                 translated = translate_line(llm, source, f"Translate to natural {TARGET_LABEL} only:\n{source}")
-            for key in ("faithful_translation", "literal_translation", "english"):
-                cue[key] = translated
+            cue["faithful_translation"] = translated
+            if natural:
+                translated = shortened(llm, scene, source, translated, room_for(cues, index))
+            cue["literal_translation"] = cue["english"] = translated
             cue["translation_is_target"] = True
             cue["translation_model"] = "Hy-MT2-7B Q4 · single plain pass"
             done += 1
