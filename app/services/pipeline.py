@@ -878,9 +878,10 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 "padding_ms": event.get("padding_ms"),
                 "phrase_count": event.get("phrase_count"),
                 "slowdown_percent": event.get("slowdown_percent"),
+                **({"second_take": event["second_take"]} if event.get("second_take") else {}),
             }
             persist_cues(completed_index)
-            update(44 + value * 36, f"Voicing line {completed_index + 1} of {total}",
+            update(44 + value * 36, f"{'Second take of rushed' if event.get('second_take') else 'Voicing'} line {completed_index + 1} of {total}",
                    current_cue=completed_index + 1)
 
         engine_label = "Qwen3-TTS" if voice_engine == "qwen-tts" else "IndexTTS"
@@ -910,6 +911,9 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
 
         items_by_cue = {int(item["cue_index"]): item for item in tts_items}
         synthesize(tts_items, "primary synthesis", voice_progress)
+        second_takes = [cue["qc"]["second_take"] for cue in cues if (cue.get("qc") or {}).get("second_take")]
+        if second_takes:
+            log(f"Second takes: {len(second_takes)} rushed line(s) tried again, {second_takes.count('used')} improved")
         persist_cues(force=True)
 
         timing_failures = [

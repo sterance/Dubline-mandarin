@@ -203,6 +203,7 @@ class Settings(BaseSettings):
     dub_voice_guidance: float = Field(default=0.7, ge=0, le=2)      # 0 halves the refinement work
     dub_voice_reference_seconds: float = Field(default=15, ge=2, le=15)
     dub_voice_half_precision: bool = False
+    dub_second_take_rushed: bool = False      # lines voiced together: one more try for those that came out too long
     dub_voice_retry: bool = True              # second take when the first is too long
     dub_check_words: bool = True              # listen to every take, redo the wrong ones
     dub_check_voices: bool = True             # compare every take with its character's voice

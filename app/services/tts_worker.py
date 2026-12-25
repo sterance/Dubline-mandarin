@@ -121,10 +121,22 @@ def get_ready() -> None:
                 pass
 
 
+RUSHED = 12.0                  # percent a take may be sped up before it is worth trying again
+FASTEST_SPEECH = 9.0           # syllables a second; a take quicker than this lost some of its words
+
+
+def better_take(text: str, first: dict, second: dict) -> bool:
+    """Whether the second take needs clearly less speeding up and still says the whole line."""
+    whole = float(second["active_duration"]) >= mandarin.syllables(text) / FASTEST_SPEECH
+    return whole and float(second["stretch_percent"]) < float(first["stretch_percent"]) - 3
+
+
 def voice_together(engine: IndexTTSEngine, items: list[dict]) -> None:
     """Voice groups of lines on the graphics card while the processor fits the finished ones."""
     from app.services.fast_voice import GroupVoice
-    pool, waiting, finished = ThreadPoolExecutor(max_workers=4), [], 0
+    pool, waiting, finished, group = ThreadPoolExecutor(max_workers=4), [], 0, None
+    first_takes: dict[int, dict] = {}
+    share = .85 if settings.dub_second_take_rushed else 1.0      # of the progress; the rest is for second takes
 
     def fit(item: dict) -> dict:
         raw = Path(item["raw"])
@@ -136,7 +148,8 @@ def voice_together(engine: IndexTTSEngine, items: list[dict]) -> None:
         while waiting and (everything or waiting[0][1].done()):
             item, result = waiting.pop(0)
             metrics = result.result(); finished += 1
-            print(json.dumps({"progress": finished / max(1, len(items)), "index": finished - 1,
+            first_takes[int(item["cue_index"])] = metrics
+            print(json.dumps({"progress": share * finished / max(1, len(items)), "index": finished - 1,
                               "cue_index": int(item["cue_index"]), **metrics, "attempts": 1}), flush=True)
 
     def done(item: dict, _factor: float) -> None:
@@ -152,7 +165,8 @@ def voice_together(engine: IndexTTSEngine, items: list[dict]) -> None:
     if missing:
         model = engine._load()
         with timed("lines_voiced_together"):
-            left = GroupVoice(model).synthesize(missing, missing[0]["language"], done)
+            group = GroupVoice(model)
+            left = group.synthesize(missing, missing[0]["language"], done)
         for item in left:
             with timed("lines_voiced_one_by_one"):
                 engine.synthesize(item["text"], Path(item["reference"]), Path(item["raw"]), float(item["target"]),
@@ -161,6 +175,32 @@ def voice_together(engine: IndexTTSEngine, items: list[dict]) -> None:
             done(item, 1.0)
     with timed("waiting_for_the_last_lines_to_be_fitted"):
         report(everything=True)
+    if not settings.dub_second_take_rushed:
+        return
+
+    rushed = [{**item, **{name: str(Path(item[name]).with_name(Path(item[name]).stem + ".second.wav")) for name in ("raw", "fitted")}}
+              for item in items if float(first_takes[int(item["cue_index"])]["stretch_percent"]) > RUSHED]
+    if not rushed:
+        return
+    originals, tried = {int(item["cue_index"]): item for item in items}, 0
+
+    def choose(second: dict, _factor: float) -> None:
+        nonlocal tried
+        tried += 1
+        index = int(second["cue_index"]); kept = originals[index]; first = first_takes[index]; metrics = fit(second)
+        better = better_take(second["text"], first, metrics)
+        for name in ("raw", "fitted"):
+            if better:
+                os.replace(second[name], kept[name])
+            else:
+                Path(second[name]).unlink(missing_ok=True)
+        print(json.dumps({"progress": share + (1 - share) * tried / len(rushed), "index": tried - 1, "cue_index": index,
+                          **(metrics if better else first), "attempts": 2,
+                          "second_take": "used" if better else "not better"}), flush=True)
+
+    group = group or GroupVoice(engine._load())
+    with timed("second_takes_of_rushed_lines"):
+        group.synthesize(rushed, rushed[0]["language"], choose)     # a line it cannot voice keeps its first take
 
 
 def duration(path: Path) -> float:

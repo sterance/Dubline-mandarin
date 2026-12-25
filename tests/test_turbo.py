@@ -161,16 +161,47 @@ def test_only_a_line_that_cannot_fit_is_shortened(monkeypatch):
 
     def lines():
         return [{"start": 0, "end": 3, "source": "The kettle is blue.", "english": "x", "translation_is_target": False},
-                {"start": 3, "end": 3.8, "source": "Bring me the long ladder now.", "english": "x", "translation_is_target": False}]
-    long = "请你现在马上就把那架长梯子拿过来给我"
-    cues, model = lines(), Model(("水壶是蓝色的。", "stop"), (long, "stop"), ("把长梯拿来", "stop"))
+                {"start": 3, "end": 4.2, "source": "Can you bring me the long ladder now?", "english": "x", "translation_is_target": False}]
+    long = "请问你现在能不能把那架长梯子拿过来给我？"
+    cues, model = lines(), Model(("水壶是蓝色的。", "stop"), (long, "stop"), ("你能把长梯子拿来给我？", "stop"))
     adapter_worker.plain_pass(model, cues)
-    assert [cue["english"] for cue in cues] == ["水壶是蓝色的。", "把长梯拿来"] and cues[1]["faithful_translation"] == long
-    assert "at most" not in model.prompts[0][0] and len(model.prompts) == 3
-    # A "shorter" line that is cut off or no shorter is not used.
-    for answer in ((long + "吧", "stop"), ("把长梯", "length"), ("", "stop")):
+    assert [cue["english"] for cue in cues] == ["水壶是蓝色的。", "你能把长梯子拿来给我？"] and cues[1]["faithful_translation"] == long
+    assert "at most" not in model.prompts[0][0] and "kettle" not in model.prompts[2][0] and len(model.prompts) == 3
+    # An answer to the line, another line, or one that is cut off, no shorter or far too short is not used.
+    for answer in (("好的，我现在就把梯子拿过来。", "stop"), ("昨天厨房里谁吃完了蛋糕？", "stop"), ("你能把长梯子拿来给我？", "length"),
+                   (long, "stop"), ("能拿？", "stop"), ("", "stop")):
         cues = lines(); adapter_worker.plain_pass(Model(("水壶是蓝色的。", "stop"), (long, "stop"), answer), cues)
         assert cues[1]["english"] == long
+
+
+def test_a_rushed_line_gets_one_more_take_and_keeps_the_better(tmp_path, monkeypatch, capsys):
+    from app.services import tts_worker
+    monkeypatch.setattr(settings, "dub_second_take_rushed", True)
+    # Seconds of voice in the first and second take, for a slot of one second.
+    takes = {0: [.9], 1: [1.8, 1.0], 2: [1.5, 1.9], 3: [1.6, .3]}
+
+    class Group:
+        def __init__(self, model):
+            pass
+
+        def synthesize(self, items, language, done):
+            for item in items:
+                seconds = takes[item["cue_index"]].pop(0)
+                sf.write(item["raw"], .2 * np.sin(np.arange(int(22_050 * seconds)) * .06), 22_050)
+                done(item, 1.0)
+            return []
+    monkeypatch.setattr(fast_voice, "GroupVoice", Group)
+    engine = type("Engine", (), {"_load": lambda self: None})()
+    items = [{"cue_index": n, "text": "水壶是蓝色的", "language": "ZH", "target": 1.0,
+              "raw": str(tmp_path / f"raw{n}.wav"), "fitted": str(tmp_path / f"fitted{n}.wav")} for n in range(4)]
+    tts_worker.voice_together(engine, items)
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    last = {event["cue_index"]: event for event in events}
+    assert [last[n].get("second_take") for n in range(4)] == [None, "used", "not better", "not better"]   # the last one lost its words
+    assert sf.info(items[1]["raw"]).duration == pytest.approx(1.0, abs=.01) and sf.info(items[2]["raw"]).duration == pytest.approx(1.5, abs=.01)
+    assert last[2]["stretch_percent"] > 12 and not any(takes.values())
+    assert [event["progress"] for event in events] == sorted(event["progress"] for event in events) and events[-1]["progress"] == 1
+    assert not list(tmp_path.glob("*.second.wav"))
 
 
 def test_a_line_may_use_part_of_the_silence_after_it():
