@@ -34,7 +34,7 @@ categoryButtons.forEach(button => button.addEventListener('click', () => {
   activeCategory = button.dataset.category;
   categoryButtons.forEach(item => item.classList.toggle('active', item === button));
   applyFilters();
-  document.querySelector('#questions-title').scrollIntoView({behavior: 'smooth', block: 'start'});
+  document.querySelector('#questions-title').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }));
 
 search.addEventListener('input', applyFilters);
@@ -63,7 +63,7 @@ function openHashTarget() {
   const target = document.querySelector(location.hash);
   if (target?.matches('details')) {
     target.open = true;
-    requestAnimationFrame(() => target.scrollIntoView({behavior: 'smooth', block: 'center'}));
+    requestAnimationFrame(() => target.scrollIntoView({ behavior: 'smooth', block: 'center' }));
   }
 }
 

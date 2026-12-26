@@ -1,5 +1,6 @@
 <!doctype html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -8,8 +9,34 @@
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/flow.css">
   <link rel="stylesheet" href="/static/emotion.css">
-  <style>.topnav{margin-left:28px}.topnav a{color:var(--muted);text-decoration:none;font-size:11px;font-weight:700}.topnav a:hover{color:var(--ink)}@media(max-width:520px){.topnav{margin-left:16px}.topnav a{font-size:10px}}</style>
+  <style>
+    .topnav {
+      margin-left: 28px
+    }
+
+    .topnav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 11px;
+      font-weight: 700
+    }
+
+    .topnav a:hover {
+      color: var(--ink)
+    }
+
+    @media(max-width:520px) {
+      .topnav {
+        margin-left: 16px
+      }
+
+      .topnav a {
+        font-size: 10px
+      }
+    }
+  </style>
 </head>
+
 <body>
   <div class="app-shell">
     <header class="topbar">
@@ -20,8 +47,11 @@
     </header>
 
     <aside class="rail" id="rail">
-      <div class="rail-heading"><span>Projects</span><button class="new-button" id="newJob" title="New project">＋</button></div>
-      <div class="job-list" id="jobList"><div class="list-empty">No projects yet</div></div>
+      <div class="rail-heading"><span>Projects</span><button class="new-button" id="newJob"
+          title="New project">＋</button></div>
+      <div class="job-list" id="jobList">
+        <div class="list-empty">No projects yet</div>
+      </div>
     </aside>
 
     <main class="workspace">
@@ -33,22 +63,40 @@
         <div class="source-card">
           <div class="dropzone" id="picker">
             <div class="drop-art"><span>▶</span><i></i><i></i></div>
-            <div><h2>Choose a video and its subtitles</h2><p>The dub is translated from the words in the subtitle file, so both are needed</p></div>
-            <div class="picker-buttons"><button class="secondary" id="chooseVideo">1 · Choose video</button><button class="secondary" id="chooseSubtitles" disabled>2 · Choose subtitles</button></div>
+            <div>
+              <h2>Choose a video and its subtitles</h2>
+              <p>The dub is translated from the words in the subtitle file, so both are needed</p>
+            </div>
+            <div class="picker-buttons"><button class="secondary" id="chooseVideo">1 · Choose video</button><button
+                class="secondary" id="chooseSubtitles" disabled>2 · Choose subtitles</button></div>
           </div>
           <div id="selection" class="picked hidden"></div>
-          <div class="track-card hidden" id="audioTrackRow"><label><span>Working soundtrack</span><select id="audioTrack"></select></label><small>Choose the full programme soundtrack, not commentary or audio description.</small></div>
+          <div class="track-card hidden" id="audioTrackRow"><label><span>Working soundtrack</span><select
+                id="audioTrack"></select></label><small>Choose the full programme soundtrack, not commentary or audio
+              description.</small></div>
           <div class="track-card"><label><span>Dub into</span><select id="targetLanguage">
-            <option value="Chinese" selected>Chinese</option><option value="English">English</option><option value="French">French</option><option value="German">German</option>
-            <option value="Spanish">Spanish</option><option value="Italian">Italian</option><option value="Portuguese">Portuguese</option>
-            <option value="Japanese">Japanese</option><option value="Korean">Korean</option><option value="Russian">Russian</option>
-          </select></label><small>English, Spanish, Japanese and Chinese use IndexTTS-2.5; other languages are voiced by Qwen3-TTS.</small></div>
-          <p class="output-line">Finished videos wait for your review in <span id="outputFolder">…</span> <a href="#" id="changeFolder" class="hidden">change</a></p>
+                <option value="Chinese" selected>Chinese</option>
+                <option value="English">English</option>
+                <option value="French">French</option>
+                <option value="German">German</option>
+                <option value="Spanish">Spanish</option>
+                <option value="Italian">Italian</option>
+                <option value="Portuguese">Portuguese</option>
+                <option value="Japanese">Japanese</option>
+                <option value="Korean">Korean</option>
+                <option value="Russian">Russian</option>
+              </select></label><small>English, Spanish, Japanese and Chinese use IndexTTS-2.5; other languages are
+              voiced by Qwen3-TTS.</small></div>
+          <p class="output-line">Finished videos wait for your review in <span id="outputFolder">…</span> <a href="#"
+              id="changeFolder" class="hidden">change</a></p>
           <details class="release-controls">
             <summary>Language and pronunciation controls</summary>
             <div class="control-grid">
-              <label class="check-control"><input id="allowSameLanguage" type="checkbox"><span>Re-voice audio that is already in the target language instead of stopping (the spoken language is identified before processing)</span></label>
-              <label><span>Pronunciation glossary</span><textarea id="glossary" rows="3" placeholder="Sato = Sah-toh&#10;NGINX = engine-ex"></textarea></label>
+              <label class="check-control"><input id="allowSameLanguage" type="checkbox"><span>Re-voice audio that is
+                  already in the target language instead of stopping (the spoken language is identified before
+                  processing)</span></label>
+              <label><span>Pronunciation glossary</span><textarea id="glossary" rows="3"
+                  placeholder="Sato = Sah-toh&#10;NGINX = engine-ex"></textarea></label>
             </div>
           </details>
           <div class="start-row">
@@ -61,17 +109,26 @@
       <section id="jobView" class="view job-view hidden">
         <div class="job-topline">
           <button class="back-button" id="backButton">← Projects</button>
-          <div class="job-actions"><button class="ghost" id="pauseButton">Pause</button><button class="ghost danger" id="cancelButton">Cancel</button></div>
+          <div class="job-actions"><button class="ghost" id="pauseButton">Pause</button><button class="ghost danger"
+              id="cancelButton">Cancel</button></div>
         </div>
         <div class="job-hero">
-          <div><p class="kicker" id="jobStatus">IN PROGRESS</p><h1 id="jobTitle">Video title</h1><p id="jobMeta">Preparing media</p></div>
+          <div>
+            <p class="kicker" id="jobStatus">IN PROGRESS</p>
+            <h1 id="jobTitle">Video title</h1>
+            <p id="jobMeta">Preparing media</p>
+          </div>
           <div class="ring" id="progressRing"><strong id="jobPercent">0%</strong><span>complete</span></div>
         </div>
         <div class="progress-card">
-          <div class="stage-line"><div><span class="pulse"></span><strong id="jobStage">Waiting for GPU worker</strong></div><span id="etaLabel">Timeline protected</span></div>
+          <div class="stage-line">
+            <div><span class="pulse"></span><strong id="jobStage">Waiting for GPU worker</strong></div><span
+              id="etaLabel">Timeline protected</span>
+          </div>
           <div class="progress-track"><i id="progressBar"></i></div>
           <div class="pipeline-steps" id="pipelineSteps">
-            <span data-at="2">Inspect</span><span data-at="7">Separate</span><span data-at="26">Understand</span><span data-at="35">Voice</span><span data-at="83">Timeline</span><span data-at="95">Video</span>
+            <span data-at="2">Inspect</span><span data-at="7">Separate</span><span data-at="26">Understand</span><span
+              data-at="35">Voice</span><span data-at="83">Timeline</span><span data-at="95">Video</span>
           </div>
         </div>
 
@@ -83,32 +140,61 @@
         </div>
 
         <section class="review-card hidden" id="reviewCard">
-          <div class="panel-heading"><div><p class="kicker" id="reviewLabel">PENDING</p><h2 id="reviewTitle">Watch the dub</h2></div>
-            <div class="review-tools"><label id="captionPicker"><span>Subtitles</span><select id="captionChoice"></select></label>
-            <details class="export-menu"><summary>Exports</summary><div><a id="srtExport">Subtitles</a><a id="csvExport">Lines as CSV</a><a id="mixExport">Mix FLAC</a><a id="dialogueExport">Dialogue FLAC</a></div></details></div></div>
+          <div class="panel-heading">
+            <div>
+              <p class="kicker" id="reviewLabel">PENDING</p>
+              <h2 id="reviewTitle">Watch the dub</h2>
+            </div>
+            <div class="review-tools"><label id="captionPicker"><span>Subtitles</span><select
+                  id="captionChoice"></select></label>
+              <details class="export-menu">
+                <summary>Exports</summary>
+                <div><a id="srtExport">Subtitles</a><a id="csvExport">Lines as CSV</a><a id="mixExport">Mix FLAC</a><a
+                    id="dialogueExport">Dialogue FLAC</a></div>
+              </details>
+            </div>
+          </div>
           <video id="player" controls preload="metadata" playsinline></video>
           <div class="review-body">
             <p id="reviewNote"></p>
-            <div id="mergeProgress" class="hidden"><div class="progress-track"><i id="mergeBar"></i></div><span id="mergeStep"></span></div>
+            <div id="mergeProgress" class="hidden">
+              <div class="progress-track"><i id="mergeBar"></i></div><span id="mergeStep"></span>
+            </div>
             <ul id="reviewChecks" class="hidden"></ul>
             <p id="reviewError" class="hidden"></p>
             <p id="savedTo"></p>
-            <div class="review-actions"><button class="primary" id="approveButton">Approve and add to the original</button><button class="ghost danger" id="rejectButton">Reject</button>
-              <button class="danger-button" id="confirmButton">Delete the old original and finish</button><button class="ghost" id="undoButton">Keep my original instead</button></div>
+            <div class="review-actions"><button class="primary" id="approveButton">Approve and add to the
+                original</button><button class="ghost danger" id="rejectButton">Reject</button>
+              <button class="danger-button" id="confirmButton">Delete the old original and finish</button><button
+                class="ghost" id="undoButton">Keep my original instead</button>
+            </div>
           </div>
         </section>
-        <div class="error-banner hidden" id="errorBanner"><strong>Processing stopped</strong><span id="errorText"></span><button class="secondary" id="resumeButton">Retry from checkpoint</button></div>
+        <div class="error-banner hidden" id="errorBanner"><strong>Processing stopped</strong><span
+            id="errorText"></span><button class="secondary" id="resumeButton">Retry from checkpoint</button></div>
 
         <section class="cue-panel">
-          <div class="panel-heading"><div><p class="kicker">VOICE TIMELINE</p><h2>Dubbed lines</h2></div><div class="legend"><i></i> Precisely fitted</div></div>
+          <div class="panel-heading">
+            <div>
+              <p class="kicker">VOICE TIMELINE</p>
+              <h2>Dubbed lines</h2>
+            </div>
+            <div class="legend"><i></i> Precisely fitted</div>
+          </div>
           <div class="cue-head"><span>TIME</span><span>DIALOGUE</span><span>VOICE</span><span>STATE</span></div>
-          <div id="cueList" class="cue-list"><div class="cue-empty">Lines will appear after dialogue analysis.</div></div>
+          <div id="cueList" class="cue-list">
+            <div class="cue-empty">Lines will appear after dialogue analysis.</div>
+          </div>
         </section>
-        <details class="activity"><summary>Processing notes</summary><div id="logList"></div></details>
+        <details class="activity">
+          <summary>Processing notes</summary>
+          <div id="logList"></div>
+        </details>
       </section>
     </main>
   </div>
   <div class="toast hidden" id="toast"></div>
   <script src="/static/app.js"></script>
 </body>
+
 </html>

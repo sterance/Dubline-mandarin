@@ -20,7 +20,7 @@ function bindUI() {
   $('#approveButton').onclick = () => reviewStep('approve');
   $('#rejectButton').onclick = () => { if (confirm('Reject this dub? The pending video goes to the Recycle Bin.')) reviewStep('reject'); };
   $('#undoButton').onclick = () => reviewStep('undo');
-  $('#confirmButton').onclick = () => reviewStep('confirm', {permanent: Boolean(state.activeJob?.review?.original_permanent)});
+  $('#confirmButton').onclick = () => reviewStep('confirm', { permanent: Boolean(state.activeJob?.review?.original_permanent) });
   $('#captionChoice').onchange = showCaptions;
   $('#player').onloadedmetadata = showCaptions;    // the browser may have switched on another track by itself
 }
@@ -37,7 +37,7 @@ async function loadSystem() {
     const unsafe = ['unsafe', 'canary'].includes(safety.status);
     const label = unsafe ? `${info.gpu} · checking GPU recovery before continuing`
       : safety.status === 'active' ? `${info.gpu} · protected GPU stage running`
-      : ready ? `${info.gpu} · ready` : `${info.gpu} · setup needs attention`;
+        : ready ? `${info.gpu} · ready` : `${info.gpu} · setup needs attention`;
     $('#systemState').classList.toggle('warning', !ready || unsafe);
     $('#systemState').querySelector('span').textContent = label;
   } catch { $('#systemState').querySelector('span').textContent = 'Local service unavailable'; }
@@ -45,13 +45,13 @@ async function loadSystem() {
 
 function subtitlesFor(video) {
   // One video takes the one file chosen for it; several are matched by name, so "Film.en.srt" belongs to "Film.mkv".
-  const stem = video.name.replace(/\.[^.]+$/,'').toLowerCase();
+  const stem = video.name.replace(/\.[^.]+$/, '').toLowerCase();
   const found = state.videos.length === 1 ? state.subtitles : state.subtitles.filter(file => file.name.toLowerCase().startsWith(stem));
   return found.length === 1 ? found[0] : null;
 }
 
 function showSelection() {
-  const {videos} = state;
+  const { videos } = state;
   $('#selection').classList.toggle('hidden', !videos.length);
   $('#selection').innerHTML = videos.map((video, index) => { const subtitles = subtitlesFor(video); return `<div class="selection"><div class="file-icon">▶</div><div><strong>${escapeHtml(video.name)}</strong><span>${formatBytes(video.size)}</span><span class="${subtitles ? '' : 'missing'}">${subtitles ? escapeHtml(subtitles.name) : (state.subtitles.length ? 'No single subtitle file matches this video by name' : 'Subtitles still needed')}</span></div><button data-index="${index}" aria-label="Remove ${escapeHtml(video.name)}">×</button></div>`; }).join('');
   $('#selection').querySelectorAll('button').forEach(button => button.onclick = () => {
@@ -67,16 +67,18 @@ function showSelection() {
 }
 
 function options() {
-  const glossary = Object.fromEntries($('#glossary').value.split(/\r?\n/).map(line => line.split(/\s*=\s*/,2)).filter(parts => parts.length === 2 && parts[0] && parts[1]));
-  return { source_language: 'auto', target_language: $('#targetLanguage').value || 'Chinese', subtitle_mode: 'sidecar',
+  const glossary = Object.fromEntries($('#glossary').value.split(/\r?\n/).map(line => line.split(/\s*=\s*/, 2)).filter(parts => parts.length === 2 && parts[0] && parts[1]));
+  return {
+    source_language: 'auto', target_language: $('#targetLanguage').value || 'Chinese', subtitle_mode: 'sidecar',
     audio_mode: 'separate', engine: 'indextts', emotion_mode: 'auto',
     mastering_preset: 'broadcast',
     audio_stream_index: $('#audioTrack').value === '' ? null : Number($('#audioTrack').value), glossary,
-    allow_same_language: $('#allowSameLanguage').checked };
+    allow_same_language: $('#allowSameLanguage').checked
+  };
 }
 
 async function pick(kind, beside) {
-  return (await api('/api/pick', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({kind, beside})})).files;
+  return (await api('/api/pick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, beside }) })).files;
 }
 
 async function chooseVideos() {
@@ -105,7 +107,7 @@ async function startDub() {
       const video = state.videos[0], subtitles = subtitlesFor(video), jobOptions = options();
       // The track picker describes the first file, so a batch chooses its tracks automatically.
       if (count > 1) jobOptions.audio_stream_index = null;
-      job = await api('/api/jobs/local', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({path:video.path, subtitles:subtitles.path, options:jobOptions})});
+      job = await api('/api/jobs/local', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: video.path, subtitles: subtitles.path, options: jobOptions }) });
       // Forget each one as it is queued, so trying again after an error does not queue it twice.
       if (state.videos.length > 1) state.subtitles = state.subtitles.filter(file => file !== subtitles); else state.subtitles = [];
       state.videos.shift();
@@ -132,14 +134,14 @@ function showFolder(folder) { $('#outputFolder').innerHTML = escapeHtml(folder).
 async function changeFolder(event) {
   event.preventDefault();
   try {
-    const {folder} = await api('/api/pick', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({kind:'folder'})});
+    const { folder } = await api('/api/pick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'folder' }) });
     showFolder(folder);
   } catch (error) { toast(error.message); }
 }
 
 async function probePicked() {
-  const {path} = state.videos[0];
-  const info = await api('/api/media/probe', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({path})});
+  const { path } = state.videos[0];
+  const info = await api('/api/media/probe', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
   const tracks = info.audio_streams || [], select = $('#audioTrack');
   select.innerHTML = tracks.map(track => `<option value="${track.index}">${escapeHtml(`${track.ordinal + 1}. ${track.title} · ${track.language} · ${track.channels}ch ${track.codec}`)}</option>`).join('');
   $('#audioTrackRow').classList.toggle('hidden', tracks.length < 2);
@@ -157,7 +159,7 @@ async function loadJobs() {
           || state.activeJob.cue_revision !== summary.cue_revision
           || state.activeJob.log_revision !== summary.log_revision;
         if (stale) state.activeJob = await api(`/api/jobs/${summary.id}`);
-        else state.activeJob = {...state.activeJob, ...summary, cues:state.activeJob.cues, logs:state.activeJob.logs};
+        else state.activeJob = { ...state.activeJob, ...summary, cues: state.activeJob.cues, logs: state.activeJob.logs };
         renderJob(state.activeJob);
       }
     }
@@ -167,7 +169,7 @@ async function loadJobs() {
 function renderJobList() {
   const list = $('#jobList');
   if (!state.jobs.length) { list.innerHTML = '<div class="list-empty">No projects yet</div>'; return; }
-  list.innerHTML = state.jobs.map(job => { const mark = ({added:'✓', rejected:'×', pending:'●', merged:'●'})[job.review?.state] || (['complete','needs_review'].includes(job.status) ? '✓' : '▶'); return `<button class="job-item ${job.id === state.activeId ? 'active':''}" data-id="${job.id}"><span class="job-thumb">${mark}</span><span><strong>${escapeHtml(job.filename)}</strong><small>${labelStatus(job)} · ${relativeTime(job.updated_at)}</small></span><i style="--p:${Number(job.progress)||0}"></i></button>`; }).join('');
+  list.innerHTML = state.jobs.map(job => { const mark = ({ added: '✓', rejected: '×', pending: '●', merged: '●' })[job.review?.state] || (['complete', 'needs_review'].includes(job.status) ? '✓' : '▶'); return `<button class="job-item ${job.id === state.activeId ? 'active' : ''}" data-id="${job.id}"><span class="job-thumb">${mark}</span><span><strong>${escapeHtml(job.filename)}</strong><small>${labelStatus(job)} · ${relativeTime(job.updated_at)}</small></span><i style="--p:${Number(job.progress) || 0}"></i></button>`; }).join('');
   list.querySelectorAll('.job-item').forEach(button => button.onclick = async () => {
     state.activeId = button.dataset.id;
     try { state.activeJob = await api(`/api/jobs/${state.activeId}`); showJob(state.activeJob); }
@@ -186,19 +188,18 @@ function showJob(job) {
 
 function renderJob(job) {
   if (!job) return;
-  const progress = Math.max(0, Math.min(100, Number(job.progress)||0));
-  const complete = ['complete','needs_review'].includes(job.status), failed = job.status === 'error';
+  const progress = Math.max(0, Math.min(100, Number(job.progress) || 0));
+  const complete = ['complete', 'needs_review'].includes(job.status), failed = job.status === 'error';
   $('#jobTitle').textContent = job.filename;
   $('#jobStatus').textContent = labelStatus(job).toUpperCase();
   $('#jobStatus').className = `kicker status-${job.status}`;
-  const detected = job.detected_language;
-  $('#jobStage').textContent = (job.stage || 'Queued') + (detected ? ` · ${detected.language} ${Math.round(Number(detected.confidence||0)*100)}%` : '');
+  $('#jobStage').textContent = job.stage || 'Queued';
   $('#jobPercent').textContent = `${Math.round(progress)}%`;
   if (job.status === 'processing' && job.processing_started_at) {
-    const elapsed = Number(job.active_processing_seconds||0) + (job.active_run_started_at ? Date.now()/1000-Number(job.active_run_started_at) : 0);
-    const predicted=Number(job.eta?.predicted_seconds||0);
+    const elapsed = Number(job.active_processing_seconds || 0) + (job.active_run_started_at ? Date.now() / 1000 - Number(job.active_run_started_at) : 0);
+    const predicted = Number(job.eta?.predicted_seconds || 0);
     $('#etaLabel').textContent = predicted > 0
-      ? `About ${formatTime(Math.max(0,predicted-elapsed))} remaining · based on ${job.eta.sample_jobs} local film${job.eta.sample_jobs===1?'':'s'}`
+      ? `About ${formatTime(Math.max(0, predicted - elapsed))} remaining · based on ${job.eta.sample_jobs} local film${job.eta.sample_jobs === 1 ? '' : 's'}`
       : `${formatTime(elapsed)} elapsed · first completed film establishes this PC's ETA`;
   } else $('#etaLabel').textContent = job.status === 'queued' ? 'Waiting for the single local GPU worker' : 'Timeline protected';
   $('#progressBar').style.width = `${progress}%`;
@@ -214,13 +215,13 @@ function renderJob(job) {
   for (const part of ['.progress-card', '#metrics', '#progressRing']) $(part).classList.toggle('hidden', complete);
   renderReview(job, complete);
   $('#errorBanner').classList.toggle('hidden', !failed);
-  $('#pauseButton').classList.toggle('hidden', !['processing','queued'].includes(job.status));
-  $('#cancelButton').classList.toggle('hidden', !['processing','queued','paused','uploading','awaiting_selection'].includes(job.status));
+  $('#pauseButton').classList.toggle('hidden', !['processing', 'queued'].includes(job.status));
+  $('#cancelButton').classList.toggle('hidden', !['processing', 'queued', 'paused', 'uploading', 'awaiting_selection'].includes(job.status));
   if (failed) $('#errorText').textContent = job.error || 'An unknown error occurred.';
 }
 
 function renderReview(job, complete) {
-  const review = job.review || {}, state_ = review.state, watching = complete && ['pending','merging','merged'].includes(state_);
+  const review = job.review || {}, state_ = review.state, watching = complete && ['pending', 'merging', 'merged'].includes(state_);
   $('#reviewCard').classList.toggle('hidden', !complete);
   if (!complete) return stopPlayer();
   if (watching) startPlayer(job); else stopPlayer();
@@ -236,25 +237,25 @@ function renderReview(job, complete) {
   $('#mergeProgress').classList.toggle('hidden', state_ !== 'merging');
   $('#mergeBar').style.width = `${Number(review.progress) || 0}%`;
   $('#mergeStep').textContent = `${review.step || ''} · ${Math.round(Number(review.progress) || 0)}%`;
-  const checks = ['pending','merged'].includes(state_) ? (review.checks || []) : [];
+  const checks = ['pending', 'merged'].includes(state_) ? (review.checks || []) : [];
   $('#reviewChecks').classList.toggle('hidden', !checks.length);
   $('#reviewChecks').innerHTML = checks.map(check => `<li class="${check.passed ? '' : 'failed'}">${check.passed ? '✓' : '×'} ${escapeHtml(check.name)}</li>`).join('');
   const problems = [review.error, review.note, job.delivery_error && `Not saved to the output folder: ${job.delivery_error}`,
-    ...(watching ? (job.qc?.failures || []).map(item => `File check: ${item}`) : [])].filter(Boolean);
+  ...(watching ? (job.qc?.failures || []).map(item => `File check: ${item}`) : [])].filter(Boolean);
   $('#reviewError').classList.toggle('hidden', !problems.length); $('#reviewError').textContent = problems.join('\n');
   $('#savedTo').textContent = job.delivered_to && state_ !== 'rejected' && state_ !== 'merged' ? `Saved in ${job.delivered_to}` : '';
   for (const [button, shown] of [['approve', state_ === 'pending'], ['reject', state_ === 'pending'], ['confirm', state_ === 'merged'], ['undo', state_ === 'merged']])
     $(`#${button}Button`).classList.toggle('hidden', !shown);
   $('#confirmButton').textContent = review.original_permanent ? 'Permanently delete the old original' : 'Delete the old original and finish';
-  for (const kind of ['srt','csv','mix','dialogue']) $(`#${kind}Export`).href = `/api/jobs/${job.id}/export/${kind}`;
+  for (const kind of ['srt', 'csv', 'mix', 'dialogue']) $(`#${kind}Export`).href = `/api/jobs/${job.id}/export/${kind}`;
 }
 
 function deletionNote(review) {
   const name = path => String(path).split(/[\\/]/).pop();
   return [`Folder: ${String(review.original).slice(0, -name(review.original).length)}`,
-    `Old original (${formatBytes(review.original_size)}): ${review.original_permanent ? 'DELETED PERMANENTLY. Its drive has no Recycle Bin, so this cannot be undone.' : 'moved to the Recycle Bin.'}`,
-    `New file (${formatBytes(review.merged_size)}): takes its place as ${name(review.target)}`,
-    `Pending video: ${review.pending_permanent ? 'stays in the output folder, because its drive has no Recycle Bin.' : 'moved to the Recycle Bin.'}`].join('\n\n');
+  `Old original (${formatBytes(review.original_size)}): ${review.original_permanent ? 'DELETED PERMANENTLY. Its drive has no Recycle Bin, so this cannot be undone.' : 'moved to the Recycle Bin.'}`,
+  `New file (${formatBytes(review.merged_size)}): takes its place as ${name(review.target)}`,
+  `Pending video: ${review.pending_permanent ? 'stays in the output folder, because its drive has no Recycle Bin.' : 'moved to the Recycle Bin.'}`].join('\n\n');
 }
 
 function startPlayer(job) {
@@ -282,7 +283,7 @@ async function reviewStep(step, body) {
   // Let go of the preview first, so Windows can remove it.
   if (step === 'reject' || step === 'confirm') stopPlayer();
   try {
-    const job = await api(`/api/jobs/${state.activeId}/review/${step}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})});
+    const job = await api(`/api/jobs/${state.activeId}/review/${step}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
     state.activeJob = job; renderJob(job); await loadJobs();
   } catch (error) { toast(error.message); renderJob(state.activeJob); }
   buttons.forEach(button => button.disabled = false);
@@ -292,13 +293,13 @@ function renderCues(cues) {
   const list = $('#cueList');
   if (!cues.length) { list.innerHTML = '<div class="cue-empty">Lines will appear after dialogue analysis.</div>'; return; }
   const visible = cues.slice(0, state.cuePage * 500);
-  list.innerHTML = visible.map(cue => { const voice=cue.speaker_id==null?'Identifying…':(cue.speaker||'Uncertain voice'); return `<div class="cue-row"><time>${formatCueTime(cue.start)}<small>${formatCueTime(cue.end)}</small></time><div><strong>${escapeHtml((cue.nonverbal_filler ? cue.source : cue.english) || '')}</strong><span>${escapeHtml(cue.nonverbal_filler ? 'Original audio kept' : (cue.source || ''))}</span></div><span class="voice-name"><i>${cue.speaker_id==null?'…':initials(voice)}</i>${escapeHtml(voice)}</span><span class="cue-state ${cue.status}">${['complete','voiced','preserved','needs_review'].includes(cue.status) ? '✓ Voiced' : 'Waiting'}</span></div>`; }).join('') + (visible.length < cues.length ? `<button class="cue-more">Show the next ${Math.min(500,cues.length-visible.length)} lines</button>` : '');
+  list.innerHTML = visible.map(cue => { const voice = cue.speaker_id == null ? 'Identifying…' : (cue.speaker || 'Uncertain voice'); return `<div class="cue-row"><time>${formatCueTime(cue.start)}<small>${formatCueTime(cue.end)}</small></time><div><strong>${escapeHtml((cue.nonverbal_filler ? cue.source : cue.english) || '')}</strong><span>${escapeHtml(cue.nonverbal_filler ? 'Original audio kept' : (cue.source || ''))}</span></div><span class="voice-name"><i>${cue.speaker_id == null ? '…' : initials(voice)}</i>${escapeHtml(voice)}</span><span class="cue-state ${cue.status}">${['complete', 'voiced', 'preserved', 'needs_review'].includes(cue.status) ? '✓ Voiced' : 'Waiting'}</span></div>`; }).join('') + (visible.length < cues.length ? `<button class="cue-more">Show the next ${Math.min(500, cues.length - visible.length)} lines</button>` : '');
   const more = list.querySelector('.cue-more'); if (more) more.onclick = () => { state.cuePage += 1; renderCues(cues); };
 }
 
 async function control(action) {
   if (!state.activeId) return;
-  try { const job = await api(`/api/jobs/${state.activeId}/control/${action}`, {method:'POST'}); state.activeJob = job; renderJob(job); }
+  try { const job = await api(`/api/jobs/${state.activeId}/control/${action}`, { method: 'POST' }); state.activeJob = job; renderJob(job); }
   catch (error) { toast(error.message); }
 }
 
@@ -309,14 +310,14 @@ async function api(url, options) {
 }
 
 function labelStatus(job) {
-  const review = ({pending:'Pending',merging:'Adding to original',merged:'Confirm deletion',added:'Added to original',rejected:'Rejected'})[job.review?.state];
+  const review = ({ pending: 'Pending', merging: 'Adding to original', merged: 'Confirm deletion', added: 'Added to original', rejected: 'Rejected' })[job.review?.state];
   if (job.status === 'complete' && review) return review;
-  return ({uploading:'Uploading',queued:'Queued',processing:'Dubbing',paused:'Paused',cancelled:'Cancelled',complete:'Finished',needs_review:'Finished',error:'Needs attention'})[job.status] || job.status;
+  return ({ uploading: 'Uploading', queued: 'Queued', processing: 'Dubbing', paused: 'Paused', cancelled: 'Cancelled', complete: 'Finished', needs_review: 'Finished', error: 'Needs attention' })[job.status] || job.status;
 }
-function formatBytes(bytes=0) { if (!bytes) return '0 B'; const units=['B','KB','MB','GB','TB'], i=Math.min(units.length-1,Math.floor(Math.log(bytes)/Math.log(1024))); return `${(bytes/1024**i).toFixed(i?1:0)} ${units[i]}`; }
-function formatTime(seconds=0) { const h=Math.floor(seconds/3600), m=Math.floor(seconds%3600/60), s=Math.floor(seconds%60); return h ? `${h}h ${m}m` : `${m}:${String(s).padStart(2,'0')}`; }
-function formatCueTime(seconds=0) { const h=Math.floor(seconds/3600), m=Math.floor(seconds%3600/60), s=Math.floor(seconds%60); return h ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}` : `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`; }
-function relativeTime(ts) { const delta=Math.max(0,Date.now()/1000-ts); if(delta<60)return 'now'; if(delta<3600)return `${Math.floor(delta/60)}m ago`; if(delta<86400)return `${Math.floor(delta/3600)}h ago`; return `${Math.floor(delta/86400)}d ago`; }
-function initials(text='Voice') { return text.split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase(); }
-function escapeHtml(value='') { return String(value).replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char])); }
-function toast(message) { const el=$('#toast'); el.textContent=message; el.classList.remove('hidden'); clearTimeout(toast.timer); toast.timer=setTimeout(()=>el.classList.add('hidden'),4500); }
+function formatBytes(bytes = 0) { if (!bytes) return '0 B'; const units = ['B', 'KB', 'MB', 'GB', 'TB'], i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))); return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`; }
+function formatTime(seconds = 0) { const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = Math.floor(seconds % 60); return h ? `${h}h ${m}m` : `${m}:${String(s).padStart(2, '0')}`; }
+function formatCueTime(seconds = 0) { const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = Math.floor(seconds % 60); return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`; }
+function relativeTime(ts) { const delta = Math.max(0, Date.now() / 1000 - ts); if (delta < 60) return 'now'; if (delta < 3600) return `${Math.floor(delta / 60)}m ago`; if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`; return `${Math.floor(delta / 86400)}d ago`; }
+function initials(text = 'Voice') { return text.split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase(); }
+function escapeHtml(value = '') { return String(value).replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[char])); }
+function toast(message) { const el = $('#toast'); el.textContent = message; el.classList.remove('hidden'); clearTimeout(toast.timer); toast.timer = setTimeout(() => el.classList.add('hidden'), 4500); }
