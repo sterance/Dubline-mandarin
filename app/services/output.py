@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Where finished dubs are saved: the output folder, beside the original, or in its place."""
+"""Where finished dubs are saved, the file windows used to choose things, and the Recycle Bin."""
 
 import json
 import os
@@ -10,14 +10,10 @@ import sys
 import threading
 import uuid
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Literal
 
 from app.config import settings
 
-Mode = Literal["folder", "alongside", "replace"]
-MODES = ("folder", "alongside", "replace")
-# ".dub." keeps these apart from subtitles the person already has beside the film.
-SUBTITLE_EXPORTS = {"srt": "dub.srt", "pinyin": "dub.pinyin.srt", "study": "dub.study.srt"}
 _dialog = threading.Lock()
 
 
@@ -59,7 +55,7 @@ def check_writable(folder: Path) -> None:
 
 # --- Windows file dialogs ---------------------------------------------------------------
 
-def ask(kind: Literal["media", "folder"], start: Path | None = None) -> list[str]:
+def ask(kind: Literal["video", "subtitles", "folder"], start: Path | None = None) -> list[str]:
     """Show a file dialog on this PC. Runs in its own process because Tk needs a main thread."""
     if not _dialog.acquire(blocking=False):
         raise CannotSave("A file window is already open. It may be behind the browser.")
@@ -112,52 +108,26 @@ def _section_label(options: dict) -> str:
     return f".{clock(start or 0)}-{clock(end)}"
 
 
-def _save_subtitles(exports: dict, folder: Path, stem: str) -> None:
-    for kind, suffix in SUBTITLE_EXPORTS.items():
-        source = Path(str((exports or {}).get(kind) or ""))
-        if source.is_file():
-            _copy(source, folder / f"{stem}.{suffix}")
-
-
-def save_alongside(job: dict, output: Path, exports: dict) -> Path:
-    original, options = Path(job["input_path"]), job.get("options", {})
-    stem = f"{original.stem}{_section_label(options)}.{str(options.get('target_language', 'English')).lower()}"
-    target = _copy(output, original.parent / f"{stem}.dub.mkv")
-    _save_subtitles(exports, original.parent, stem)
+def save_pending(job: dict, output: Path) -> Path:
+    """Move a finished dub into the output folder, never over another file there."""
+    options = job.get("options", {})
+    folder = Path(options.get("output_dir") or output_folder()) / (options.get("delivery_dir") or "")
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{Path(job['filename']).stem}{_section_label(options)}.{str(options.get('target_language', 'Chinese')).lower()}.dub"
+    target, number = folder / f"{stem}.mkv", 2
+    while target.exists():
+        target, number = folder / f"{stem} ({number}).mkv", number + 1
+    _copy(output, target)
+    output.unlink()
     return target
 
 
-def replace_original(job: dict, output: Path, exports: dict, passed: bool, log: Callable[[str], None]) -> Path:
-    """Put the dub where the original was and the original in the Recycle Bin, or save beside it."""
-    original = Path(job["input_path"])
-    target = original.with_suffix(".mkv")
-    earlier = job.get("delivered_to")
-    problem = None
-    if not passed:
-        problem = "the finished file did not pass every file check"
-    elif not original_is_unchanged(job):
-        problem = "the original has moved or changed since the job was started"
-    elif target != original and target.exists() and str(target) != earlier:
-        problem = f"{target.name} already exists"
-    if problem:
-        log(f"The original was not replaced because {problem}; the dub was saved beside it")
-        return save_alongside(job, output, exports)
-    waiting = original.with_name(f"{original.stem}.{uuid.uuid4().hex[:8]}.dubline-part")
-    try:
-        shutil.copy2(output, waiting)              # the new file is safely on the disk first
-        if waiting.stat().st_size != output.stat().st_size:
-            raise CannotSave("the copy was incomplete")
-        recycle(original)
-        os.replace(waiting, target)
-    except (OSError, CannotSave) as exc:
-        if original.exists():
-            waiting.unlink(missing_ok=True)
-            log(f"The original was not replaced: {exc}. The dub was saved beside it")
-            return save_alongside(job, output, exports)
-        raise CannotSave(f"The original is in the Recycle Bin, but the dub could not be renamed from {waiting.name}: {exc}") from exc
-    _save_subtitles(exports, original.parent, f"{original.stem}.{str(job.get('options', {}).get('target_language', 'English')).lower()}")
-    log(f"Replaced the original with {target.name}; the original is in the Recycle Bin")
-    return target
+def has_recycle_bin(path: Path) -> bool:
+    if os.name != "nt":
+        return False
+    import ctypes
+    fixed_drive = 3
+    return ctypes.windll.kernel32.GetDriveTypeW(path.resolve().anchor) == fixed_drive
 
 
 def recycle(path: Path) -> None:
@@ -169,8 +139,7 @@ def recycle(path: Path) -> None:
     path = path.resolve()
     if len(str(path)) >= 260:
         raise CannotSave("its path is too long for the Recycle Bin")
-    fixed_drive = 3
-    if ctypes.windll.kernel32.GetDriveTypeW(path.anchor) != fixed_drive:
+    if not has_recycle_bin(path):
         raise CannotSave("its drive has no Recycle Bin")
 
     class Operation(ctypes.Structure):

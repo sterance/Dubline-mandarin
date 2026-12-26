@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import uuid
 import copy
 import time
@@ -12,7 +13,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -20,7 +21,8 @@ from app.config import settings
 from app.services import output as saving
 from app.services.languages import SUPPORTED_TARGETS, normalize_language
 from app.services.pipeline import PipelineWorker, inspect_system
-from app.services.subtitles import audio_streams, media_duration, probe_media, subtitle_streams
+from app.services.review import CannotMerge, Reviewer, subtitle_tracks
+from app.services.subtitles import audio_streams, media_duration, normalize_sidecar, parse_srt, probe_media, read_text, subtitle_streams
 from app.store import JobStore
 
 
@@ -33,6 +35,7 @@ DATA.mkdir(parents=True, exist_ok=True)
 WEB = BASE / "web"
 store = JobStore(DATA / "dubstudio.sqlite3")
 worker = PipelineWorker(store, DATA)
+reviewer = Reviewer(store)
 
 
 class FileSpec(BaseModel):
@@ -48,7 +51,7 @@ class JobCreate(BaseModel):
 
 class LocalJobCreate(BaseModel):
     path: str
-    subtitles: list[str] = Field(default_factory=list, max_length=20)
+    subtitles: str | None = None
     options: dict = Field(default_factory=dict)
 
 
@@ -57,28 +60,13 @@ class MediaProbeRequest(BaseModel):
 
 
 class PickRequest(BaseModel):
-    kind: Literal["media", "folder"]
+    kind: Literal["video", "subtitles", "folder"]
+    beside: str | None = None
 
 
 class MediaTrackSelection(BaseModel):
     audio_index: int = Field(ge=0)
     subtitle_index: int | None = Field(default=None, ge=0)
-
-
-class CueUpdate(BaseModel):
-    source: str | None = Field(default=None, min_length=1, max_length=1200)
-    english: str | None = Field(default=None, min_length=1, max_length=1200)
-    start: float | None = Field(default=None, ge=0)
-    end: float | None = Field(default=None, gt=0)
-    speaker_id: int | None = Field(default=None, ge=0)
-    speaker_name: str | None = Field(default=None, min_length=1, max_length=80)
-    keep_original: bool | None = None
-
-
-class CueSplit(BaseModel):
-    at: float = Field(gt=0)
-    first_text: str = Field(min_length=1, max_length=1200)
-    second_text: str = Field(min_length=1, max_length=1200)
 
 
 def safe_name(name: str) -> str:
@@ -93,47 +81,38 @@ def public_job(job: dict) -> dict:
     result.pop("original_fingerprint", None)
     for upload in result.get("uploads", []):
         upload.pop("path", None)
+    if "exports" in job:                # not in the short records the page polls
+        result["captions"] = [{"kind": kind, "name": name} for kind, name, _ in
+                              subtitle_tracks(job["exports"] or {}, job.get("options", {}).get("target_language", ""))]
     return result
 
 
-def invalidate_cue_artifacts(folder: Path, line: int) -> None:
-    """Remove every per-line take and every aggregate derived from that take."""
-    per_line = (
-        folder / "generated" / f"{line:06d}.wav", folder / "fitted" / f"{line:06d}.wav",
-        folder / "acoustically-matched" / f"{line:06d}.wav",
-        folder / "qwen-generated" / f"{line:06d}.wav",
-        folder / "qwen-fitted" / f"{line:06d}.wav",
-    )
-    existing = [path for path in per_line if path.is_file()]
-    if existing:
-        take = folder / "take-history" / f"{line:06d}" / str(time.time_ns())
-        take.mkdir(parents=True, exist_ok=True)
-        for path in existing:
-            shutil.move(str(path), str(take / f"{path.parent.name}.wav"))
-    for path in (
-        folder / "emotion-references" / f"{line:06d}.wav", folder / "english-dialogue.flac",
-        folder / "english-mix.flac", folder / "dubbed-english.mkv", folder / "qc-report.json",
-        folder / "qc-report.html", folder / "qc-backtranscription.json",
-    ):
-        path.unlink(missing_ok=True)
+def check_output(options: dict) -> None:
+    """Refuse an output folder that cannot be used before the processing starts."""
+    try:
+        saving.check_writable(Path(options["output_dir"]))
+    except saving.CannotSave as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
-def stage_after_edit(job: dict, stage: str) -> str:
-    """Edits made while reviewing the translation must not end the review."""
-    review = "Translation ready for approval"
-    return review if job.get("stage") == review else stage
-
-
-def persist_job_cues(job: dict, cues: list[dict]) -> None:
-    """Keep the resumable cue document in lockstep with the database copy."""
-    folder = Path(job["folder"])
-    (folder / "cues.json").write_text(
-        __import__("json").dumps(cues, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+def check_subtitles(path: Path, target_language: str) -> None:
+    """Refuse a file with no dialogue, or one that is already in the language of the dub."""
+    if not path.is_file() or path.suffix.lower() not in {".srt", ".ass", ".ssa", ".vtt"}:
+        raise HTTPException(400, "Choose the video's original subtitles as an .srt, .ass, .ssa or .vtt file")
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            cards = parse_srt(normalize_sidecar(path, Path(scratch) / "check.srt"))
+    except (OSError, subprocess.CalledProcessError):
+        cards = []
+    if not cards:
+        raise HTTPException(400, f"{path.name} has no readable dialogue")
+    if target_language == "Chinese" and sum(bool(re.search(r"[\u4e00-\u9fff]", card["text"])) for card in cards) > len(cards) / 2:
+        raise HTTPException(400, f"{path.name} is already in Chinese. Choose the original subtitles, not the ones Dubline made")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    reviewer.recover()
     worker.start()
     yield
     worker.stop()
@@ -178,7 +157,7 @@ def pick_files(spec: PickRequest, request: Request):
     if not on_this_pc(request):
         raise HTTPException(403, "Files can only be picked from a browser on the PC that runs Dubline")
     try:
-        chosen = saving.ask(spec.kind, saving.output_folder() if spec.kind == "folder" else None)
+        chosen = saving.ask(spec.kind, saving.output_folder() if spec.kind == "folder" else Path(spec.beside).parent if spec.beside else None)
         if spec.kind == "folder":
             folder = saving.set_output_folder(Path(chosen[0])) if chosen else saving.output_folder()
             return {"folder": str(folder)}
@@ -186,33 +165,6 @@ def pick_files(spec: PickRequest, request: Request):
         raise HTTPException(409, str(exc)) from exc
     paths = [Path(item) for item in chosen]
     return {"files": [{"path": str(path), "name": path.name, "size": path.stat().st_size} for path in paths if path.is_file()]}
-
-
-def check_output(options: dict, source: Path | None) -> None:
-    """Refuse a destination that cannot work before the processing starts."""
-    mode = options.get("output_mode")
-    if mode in {"alongside", "replace"} and source is None:
-        raise HTTPException(400, "Dropped files hide where they came from. Use Choose a video to save beside or replace the original")
-    if mode == "replace":
-        if options.get("range_start") or options.get("range_end") is not None:
-            raise HTTPException(400, "Replacing the original needs the full duration; a section would lose the rest of the video")
-        try:
-            streams = probe_media(source).get("streams", [])
-        except subprocess.CalledProcessError as exc:
-            raise HTTPException(400, "That file is not readable media") from exc
-        if not any(item.get("codec_type") == "video" for item in streams):
-            raise HTTPException(400, "Only a video can be replaced; save an audio file beside the original instead")
-    if mode:
-        try:
-            saving.check_writable(Path(options["output_dir"]) if mode == "folder" else source.parent)
-        except saving.CannotSave as exc:
-            raise HTTPException(400, str(exc)) from exc
-
-
-def require_original(job: dict) -> None:
-    """Redoing part of a job needs the file it was made from."""
-    if job.get("replaced_original") and not saving.original_is_unchanged(job):
-        raise HTTPException(409, f"This dub replaced its original. To change it, restore {Path(job['input_path']).name} from the Recycle Bin first")
 
 
 @app.post("/api/media/probe")
@@ -242,7 +194,7 @@ async def create_job(spec: JobCreate):
         raise HTTPException(507, f"Upload needs approximately {required / 1024 ** 3:.1f} GB of free working space, "
                                  f"but only {free / 1024 ** 3:.1f} GB is available")
     options = normalized_options(spec.options)
-    check_output(options, None)
+    check_output(options)
     job_id = uuid.uuid4().hex[:12]
     folder = DATA / "jobs" / job_id
     upload_dir = folder / "uploads"
@@ -372,22 +324,22 @@ async def create_local_job(spec: LocalJobCreate):
     if not source.is_file():
         raise HTTPException(404, "That local video file was not found")
     options = normalized_options(spec.options)
-    check_output(options, source)
-    chosen = [Path(item).expanduser().resolve() for item in spec.subtitles]
-    if any(not item.is_file() or item.suffix.lower() not in {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"} for item in chosen):
-        raise HTTPException(400, "One of the chosen subtitle files could not be read")
+    check_output(options)
+    # The words come from the subtitles, so there is no dub without them. Only the evaluation script asks for speech instead.
+    if not spec.subtitles and options["subtitle_mode"] != "speech":
+        raise HTTPException(400, "Choose the video's original subtitles as well")
+    subtitles = Path(spec.subtitles).expanduser().resolve() if spec.subtitles else None
+    if subtitles:
+        check_subtitles(subtitles, options["target_language"])
     job_id = uuid.uuid4().hex[:12]
     folder = DATA / "jobs" / job_id
-    folder.mkdir(parents=True)
-    sidecars = [str(item) for item in chosen]
-    for suffix in () if chosen else (".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"):
-        candidate = source.with_suffix(suffix)
-        if candidate.exists():
-            sidecars.append(str(candidate))
+    (folder / "subtitles").mkdir(parents=True)
+    # Kept with the job: approving the dub adds these to the video, however much later that is.
+    kept = [str(shutil.copy2(subtitles, folder / "subtitles" / subtitles.name))] if subtitles else []
     job = store.create({
         "id": job_id, "filename": source.name, "folder": str(folder), "input_path": str(source),
         "original_fingerprint": saving.fingerprint(source), "status": "queued", "stage": "Waiting for GPU worker", "progress": 0,
-        "uploads": [], "sidecars": sidecars, "options": options,
+        "uploads": [], "sidecars": kept, "options": options,
         "cues": [], "logs": ["Local source added without copying"],
     })
     worker.submit(job_id)
@@ -402,9 +354,7 @@ async def control_job(job_id: str, action: Literal["pause", "resume", "cancel"])
         if action == "resume":
             if job["status"] not in {"paused", "error"}:
                 raise HTTPException(409, "Only paused or failed jobs can be resumed")
-            require_original(job)
-            job = store.update(job_id, status="queued", stage="Waiting to resume", error=None,
-                               analysis_approved=True if job.get("stage") == "Translation ready for approval" else job.get("analysis_approved"))
+            job = store.update(job_id, status="queued", stage="Waiting to resume", error=None)
             should_submit = True
         elif action == "pause":
             if job["status"] not in {"queued", "processing"}:
@@ -442,174 +392,39 @@ async def get_job(job_id: str):
     return public_job(store.get_or_404(job_id))
 
 
-@app.patch("/api/jobs/{job_id}/cues/{cue_id}")
-async def edit_cue(job_id: str, cue_id: int, change: CueUpdate):
-    job = store.get_or_404(job_id)
-    require_original(job)
-    if job.get("status") in {"processing", "queued", "uploading"}:
-        raise HTTPException(409, "Pause the job before editing a line")
-    cues = list(job.get("cues", []))
-    cue = next((item for item in cues if int(item.get("id", -1)) == cue_id), None)
-    if cue is None:
-        raise HTTPException(404, "Voice line not found")
-    values = change.model_dump(exclude_none=True)
-    if "source" in values:
-        cue["source"] = values["source"].strip()
-        for key in ("faithful_translation", "literal_translation", "translation_qc",
-                    "adaptation_confidence", "translation_candidates"):
-            cue.pop(key, None)
-    if "english" in values:
-        cue["english"] = values["english"].strip()
-        cue["adapted_dialogue"] = cue["english"]
-        cue.pop("emotion_vector", None)
-        cue.pop("translation_qc", None)
-        cue.pop("adaptation_confidence", None)
-    if "start" in values:
-        cue["start"] = round(values["start"], 3)
-    if "end" in values:
-        cue["end"] = round(values["end"], 3)
-    if float(cue["end"]) <= float(cue["start"]):
-        raise HTTPException(400, "Line end must be after its start")
-    if "keep_original" in values:
-        cue["keep_original"] = cue["nonverbal_filler"] = values["keep_original"]
-        invalidate_cue_artifacts(Path(job["folder"]), cues.index(cue) + 1)
-    if "speaker_id" in values:
-        cue["speaker_id"] = values["speaker_id"]
-        cue["speaker"] = "Uncertain voice" if values["speaker_id"] == 0 else f"Voice {values['speaker_id']}"
-    if "speaker_name" in values:
-        new_name = values["speaker_name"].strip()
-        speaker_id = cue.get("speaker_id")
-        # A character name is project-wide.  Rename every line already assigned
-        # to the same voice instead of silently changing only one subtitle card.
-        for item in cues:
-            if speaker_id is not None and item.get("speaker_id") == speaker_id:
-                item["speaker"] = new_name
-        cue["speaker"] = new_name
-    cue["status"] = "edited"
-    cue["needs_review"] = False
-    cue["review_reasons"] = []
-    persist_job_cues(job, cues)
-    job = store.update(job_id, cues=cues, status="paused", stage=stage_after_edit(job, "Cue edit ready to regenerate"), control=None)
-    return public_job(job)
+@app.get("/api/jobs/{job_id}/preview")
+async def preview(job_id: str):
+    path = Path(store.get_or_404(job_id)["folder"]) / "preview.mp4"
+    if not path.is_file():
+        raise HTTPException(404, "There is nothing to play for this project")
+    return FileResponse(path, media_type="video/mp4")
 
 
-@app.post("/api/jobs/{job_id}/cues/{cue_id}/split")
-async def split_cue(job_id: str, cue_id: int, change: CueSplit):
-    job = store.get_or_404(job_id)
-    require_original(job)
-    if job.get("status") != "paused":
-        raise HTTPException(409, "Pause the job before changing cue structure")
-    cues = list(job.get("cues", []))
-    index = next((i for i, item in enumerate(cues) if int(item.get("id", -1)) == cue_id), None)
-    if index is None:
-        raise HTTPException(404, "Voice line not found")
-    cue = cues[index]
-    if not float(cue["start"]) + .08 < change.at < float(cue["end"]) - .08:
-        raise HTTPException(400, "Split time must be inside the cue")
-    first = {**cue, "end": round(change.at, 3), "english": change.first_text.strip(),
-             "adapted_dialogue": change.first_text.strip(), "status": "edited"}
-    second = {**cue, "start": round(change.at, 3), "english": change.second_text.strip(),
-              "adapted_dialogue": change.second_text.strip(), "status": "edited"}
-    for item in (first, second):
-        item.pop("qc", None); item.pop("translation_qc", None)
-    cues[index:index + 1] = [first, second]
-    for number, item in enumerate(cues, 1): item["id"] = number
-    invalidate_all_takes(Path(job["folder"]))
-    persist_job_cues(job, cues)
-    return public_job(store.update(job_id, cues=cues, stage=stage_after_edit(job, "Cue structure edited · regeneration required")))
+@app.get("/api/jobs/{job_id}/captions/{kind}")
+def captions(job_id: str, kind: Literal["study", "pinyin", "srt", "pinyin_only"]):
+    """One kind of subtitle in the form the browser's player reads."""
+    path = Path((store.get_or_404(job_id).get("exports") or {}).get(kind) or "")
+    if not path.is_file():
+        raise HTTPException(404, "Those subtitles were not made for this project")
+    text = re.sub(r"(\d\d:\d\d:\d\d),(\d\d\d)", r"\1.\2", read_text(path))
+    return Response("WEBVTT\n\n" + text, media_type="text/vtt; charset=utf-8")
 
 
-@app.post("/api/jobs/{job_id}/cues/{cue_id}/merge-next")
-async def merge_cue(job_id: str, cue_id: int):
-    job = store.get_or_404(job_id)
-    require_original(job)
-    if job.get("status") != "paused":
-        raise HTTPException(409, "Pause the job before changing cue structure")
-    cues = list(job.get("cues", []))
-    index = next((i for i, item in enumerate(cues) if int(item.get("id", -1)) == cue_id), None)
-    if index is None or index + 1 >= len(cues):
-        raise HTTPException(404, "There is no following cue to merge")
-    merged = {**cues[index], "end": cues[index + 1]["end"],
-              "english": f"{cues[index].get('english','')} {cues[index + 1].get('english','')}".strip(),
-              "source": f"{cues[index].get('source','')} {cues[index + 1].get('source','')}".strip(),
-              "status": "edited"}
-    merged["adapted_dialogue"] = merged["english"]
-    merged.pop("qc", None); merged.pop("translation_qc", None)
-    cues[index:index + 2] = [merged]
-    for number, item in enumerate(cues, 1): item["id"] = number
-    invalidate_all_takes(Path(job["folder"]))
-    persist_job_cues(job, cues)
-    return public_job(store.update(job_id, cues=cues, stage=stage_after_edit(job, "Cue structure edited · regeneration required")))
+class ReviewStep(BaseModel):
+    # The page sends this only after showing that the drive has no Recycle Bin.
+    permanent: bool = False
 
 
-def invalidate_all_takes(folder: Path) -> None:
-    for name in ("generated", "fitted", "acoustically-matched", "qwen-generated", "qwen-fitted",
-                 "emotion-references", "references", "speaker-references"):
-        shutil.rmtree(folder / name, ignore_errors=True)
-    for name in ("english-dialogue.flac", "english-mix.flac", "dubbed-english.mkv",
-                 "qc-report.json", "qc-report.html", "qc-backtranscription.json"):
-        (folder / name).unlink(missing_ok=True)
-
-
-@app.get("/api/jobs/{job_id}/cues/{cue_id}/takes")
-async def list_cue_takes(job_id: str, cue_id: int):
-    job = store.get_or_404(job_id)
-    root = Path(job["folder"]) / "take-history" / f"{cue_id:06d}"
-    return [{"id": path.name, "files": sorted(item.name for item in path.glob("*.wav"))}
-            for path in sorted(root.glob("*"), reverse=True) if path.is_dir()]
-
-
-@app.post("/api/jobs/{job_id}/cues/{cue_id}/takes/{take_id}/restore")
-async def restore_cue_take(job_id: str, cue_id: int, take_id: str):
-    job = store.get_or_404(job_id)
-    require_original(job)
-    if job.get("status") not in {"paused", "error", "complete", "needs_review"}:
-        raise HTTPException(409, "Pause the job before restoring a prior take")
-    cues = list(job.get("cues", []))
-    cue_index = next((index for index, item in enumerate(cues) if int(item.get("id", -1)) == cue_id), None)
-    if cue_index is None or not take_id.isdigit():
-        raise HTTPException(404, "Prior take not found")
-    folder = Path(job["folder"]).resolve(); line = cue_index + 1
-    take = (folder / "take-history" / f"{line:06d}" / take_id).resolve()
-    if folder not in take.parents or not take.is_dir():
-        raise HTTPException(404, "Prior take not found")
-    saved = {path.stem: path for path in take.glob("*.wav")}
-    if not saved:
-        raise HTTPException(404, "Prior take is empty")
-    invalidate_cue_artifacts(folder, line)
-    for directory, path in saved.items():
-        target_dir = folder / directory; target_dir.mkdir(exist_ok=True)
-        shutil.copy2(path, target_dir / f"{line:06d}.wav")
-    cues[cue_index]["status"] = "waiting"; cues[cue_index].pop("qc", None)
-    persist_job_cues(job, cues)
-    job = store.update(job_id, cues=cues, status="queued", stage=f"Restoring prior take for line {cue_id}",
-                       error=None, analysis_approved=True, output_path=None, qc=None)
-    worker.submit(job_id)
-    return public_job(job)
-
-
-@app.post("/api/jobs/{job_id}/cues/{cue_id}/regenerate")
-async def regenerate_cue(job_id: str, cue_id: int):
-    job = store.get_or_404(job_id)
-    require_original(job)
-    if job.get("status") not in {"paused", "error", "complete", "needs_review"}:
-        raise HTTPException(409, "Pause the job before regenerating a line")
-    cues = list(job.get("cues", []))
-    cue_index = next((index for index, item in enumerate(cues) if int(item.get("id", -1)) == cue_id), None)
-    if cue_index is None:
-        raise HTTPException(404, "Voice line not found")
-    folder = Path(job["folder"]).resolve()
-    if DATA not in folder.parents:
-        raise HTTPException(400, "Invalid job workspace")
-    line = cue_index + 1
-    invalidate_cue_artifacts(folder, line)
-    cues[cue_index].pop("qc", None)
-    cues[cue_index]["status"] = "waiting"
-    (folder / "cues.json").write_text(__import__('json').dumps(cues, ensure_ascii=False, indent=2), encoding="utf-8")
-    job = store.update(job_id, cues=cues, status="queued", stage=f"Regenerating line {cue_id}",
-                       error=None, analysis_approved=True, output_path=None, qc=None)
-    worker.submit(job_id)
-    return public_job(job)
+@app.post("/api/jobs/{job_id}/review/{step}")
+def review_step(job_id: str, step: Literal["approve", "reject", "undo", "confirm"], choice: ReviewStep | None = None):
+    try:
+        if step == "confirm":
+            reviewer.confirm(job_id, bool(choice and choice.permanent))
+        else:
+            getattr(reviewer, step)(job_id)
+    except CannotMerge as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return public_job(store.get_or_404(job_id))
 
 
 @app.get("/api/jobs/{job_id}/download")
@@ -633,12 +448,13 @@ async def download_qc(job_id: str):
 
 
 @app.get("/api/jobs/{job_id}/export/{kind}")
-async def download_export(job_id: str, kind: Literal["srt", "pinyin", "study", "csv", "edl", "clips", "mix", "dialogue"]):
+async def download_export(job_id: str, kind: Literal["srt", "pinyin", "pinyin_only", "study", "csv", "edl", "clips", "mix", "dialogue"]):
     job = store.get_or_404(job_id)
     path = Path((job.get("exports") or {}).get(kind, ""))
     if not path.is_file():
         raise HTTPException(409, "That export is not ready")
     media_type = {"srt": "application/x-subrip", "pinyin": "application/x-subrip",
+                  "pinyin_only": "application/x-subrip",
                   "study": "application/x-subrip", "csv": "text/csv", "edl": "text/plain",
                   "clips": "application/zip", "mix": "audio/flac", "dialogue": "audio/flac"}[kind]
     return FileResponse(path, filename=path.name, media_type=media_type)
@@ -673,8 +489,7 @@ def normalized_options(values: dict) -> dict:
         "engine": engine if engine in {"indextts", "qwen-tts", "preview"} else "indextts",
         "emotion_mode": values.get("emotion_mode") if values.get("emotion_mode") in {"auto", "source", "text", "neutral"} else "auto",
         "source_language": str(values.get("source_language", "auto")),
-        "target_language": validated_target(values.get("target_language", "English")),
-        "workflow_mode": values.get("workflow_mode") if values.get("workflow_mode") in {"automatic", "review", "approval"} else "automatic",
+        "target_language": validated_target(values.get("target_language", "Chinese")),
         "mastering_preset": values.get("mastering_preset") if values.get("mastering_preset") in {"cinema", "broadcast", "web", "preserve"} else "cinema",
         "whisper_model": str(values.get("whisper_model", settings.whisper_model)),
         "range_start": range_start,
@@ -687,9 +502,7 @@ def normalized_options(values: dict) -> dict:
                      glossary_values.items() if str(key).strip() and str(value).strip()},
         "allow_same_language": bool(values.get("allow_same_language")),
         "delivery_dir": delivery_subdir(values.get("delivery_dir")),
-        # Set by the page. API clients that leave it out keep the DUB_DELIVERY_DIR behaviour.
-        "output_mode": values.get("output_mode") if values.get("output_mode") in saving.MODES else None,
-        "output_dir": str(saving.output_folder()) if values.get("output_mode") == "folder" else None,
+        "output_dir": str(saving.output_folder()),
         # Evaluation-only: reuse a finished job's upstream artifacts so an experiment re-runs
         # just the stages under test (see docs/experiments; ignored unless a job id is given).
         "seed_from_job": (re.sub(r"[^0-9a-f]", "", str(values.get("seed_from_job")).lower())[:32]
@@ -706,12 +519,10 @@ def validated_target(value) -> str:
 
 
 def delivery_subdir(value) -> str | None:
-    """A folder name under the server's DUB_DELIVERY_DIR; never an arbitrary path."""
+    """A folder name inside the output folder; never an arbitrary path."""
     if value in (None, ""):
         return None
-    if settings.dub_delivery_dir is None:
-        raise HTTPException(400, "This server has no DUB_DELIVERY_DIR configured, so delivery_dir cannot be used")
     name = str(value).strip().strip("/\\")
     if not name or any(part in {"", ".", ".."} for part in name.replace("\\", "/").split("/")):
-        raise HTTPException(400, "delivery_dir must be a relative folder name under the server's delivery root")
+        raise HTTPException(400, "delivery_dir must be a relative folder name inside the output folder")
     return name

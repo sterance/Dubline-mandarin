@@ -183,7 +183,7 @@ def wait(client: Client, job_id: str, interval: float) -> dict:
         if job["status"] in TERMINAL:
             return job
         if job["status"] == "paused":
-            print("Job is paused on the server (review/approval workflow). Resume it in the web UI or with --approve.")
+            print("Job is paused on the server. Resume it in the web UI or with --approve.")
             return job
         time.sleep(interval)
 
@@ -225,7 +225,7 @@ def main() -> None:
     ap.add_argument("--subtitle-mode", default="auto", choices=["auto", "embedded", "sidecar", "speech"])
     ap.add_argument("--audio-mode", default="separate", choices=["separate", "duck", "replace"])
     ap.add_argument("--emotion-mode", default="auto", choices=["auto", "source", "text", "neutral"])
-    ap.add_argument("--workflow", default="automatic", choices=["automatic", "review", "approval"])
+    ap.add_argument("--subtitles", help="with --remote-path: the server-side subtitle file (required there)")
     ap.add_argument("--preset", default="cinema", choices=["cinema", "broadcast", "web", "preserve"],
                     help="mastering loudness preset")
     ap.add_argument("--engine", default="indextts", choices=["indextts", "preview"])
@@ -234,14 +234,13 @@ def main() -> None:
     ap.add_argument("--audio-stream", type=int, help="audio stream index when the file has several")
     ap.add_argument("--subtitle-stream", type=int, help="embedded subtitle stream index")
     ap.add_argument("--out", type=Path, default=Path("."), help="directory for downloaded results")
-    ap.add_argument("--deliver-to", help="server-side folder name under the server's DUB_DELIVERY_DIR to copy "
-                                         "the finished files into (no download needed); use with --no-download")
+    ap.add_argument("--deliver-to", help="folder name inside the server's output folder for the finished video")
     ap.add_argument("--no-download", action="store_true", help="do not download results when the job finishes")
     ap.add_argument("--exports", default="", help="comma list of extra exports: srt,pinyin,study,csv,edl,clips,mix,dialogue")
     ap.add_argument("--poll", type=float, default=10, help="status poll interval in seconds")
     ap.add_argument("--no-wait", action="store_true", help="submit and exit")
     ap.add_argument("--wait", action="store_true", help="with --job: wait for an existing job")
-    ap.add_argument("--approve", action="store_true", help="with --job: resume a paused job (approve translation)")
+    ap.add_argument("--approve", action="store_true", help="with --job: resume a paused job")
     ap.add_argument("--status", action="store_true", help="print server status and recent jobs, then exit")
     ap.add_argument("--allow-same-language", action="store_true",
                     help="re-voice audio that is already in the target language instead of stopping")
@@ -261,7 +260,7 @@ def main() -> None:
     options = {
         "subtitle_mode": args.subtitle_mode, "audio_mode": args.audio_mode, "engine": args.engine,
         "emotion_mode": args.emotion_mode, "source_language": args.source_language,
-        "target_language": args.target_language, "workflow_mode": args.workflow,
+        "target_language": args.target_language,
         "mastering_preset": args.preset, "range_start": parse_time(args.start),
         "range_end": parse_time(args.end), "audio_stream_index": args.audio_stream,
         "subtitle_stream_index": args.subtitle_stream, "voice_rights_confirmed": args.rights,
@@ -281,7 +280,9 @@ def main() -> None:
             upload(client, job, [p.resolve() for p in args.files])
             job = client.json("POST", f"/api/jobs/{job['id']}/finalize")
     elif args.remote_path:
-        job = client.json("POST", "/api/jobs/local", {"path": args.remote_path, "options": options})
+        if not args.subtitles:
+            ap.error("--remote-path also needs --subtitles")
+        job = client.json("POST", "/api/jobs/local", {"path": args.remote_path, "subtitles": args.subtitles, "options": options})
         print(f"Job {job['id']} created from server-side file {args.remote_path}")
     else:
         if not args.files:

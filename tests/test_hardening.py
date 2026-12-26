@@ -5,12 +5,12 @@ import time
 import pytest
 from fastapi import HTTPException
 
-from app.main import invalidate_cue_artifacts, normalized_options, persist_job_cues
+from app.main import normalized_options
 from app.services.analysis_cache import media_fingerprint, restore_json_artifact, store_json_artifact
 from app.services.cinematic import _worker
 from app.services.qc import evaluate_media_qc, inspect_cues, media_qc
 from app.services.diarization import diarization_runtime_settings
-from app.services.pipeline import PipelineWorker, SAMPLE_RATE, remux, render_timeline
+from app.services.pipeline import PipelineWorker, SAMPLE_RATE, render_timeline
 from app.services.qwen_asr_worker import grouped_cues
 from app.services import gpu_safety
 from app.services.subtitles import choose_audio, choose_embedded, parse_srt
@@ -18,24 +18,6 @@ from app.services.subprocess_control import controlled_lines
 from app.services.visual_speakers_worker import consolidate_identities, mouth_patch
 from app.services.visual_speakers import upgrade_legacy_face_registry
 from app.store import JobStore
-
-
-def test_regeneration_invalidates_acoustic_and_alternative_takes(tmp_path: Path):
-    targets = [
-        tmp_path / "generated" / "000003.wav",
-        tmp_path / "fitted" / "000003.wav",
-        tmp_path / "acoustically-matched" / "000003.wav",
-        tmp_path / "qwen-generated" / "000003.wav",
-        tmp_path / "qwen-fitted" / "000003.wav",
-        tmp_path / "english-dialogue.flac",
-        tmp_path / "dubbed-english.mkv",
-        tmp_path / "qc-report.json",
-    ]
-    for target in targets:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(b"stale")
-    invalidate_cue_artifacts(tmp_path, 3)
-    assert not any(target.exists() for target in targets)
 
 
 def test_job_polling_summary_excludes_large_documents(tmp_path: Path):
@@ -174,13 +156,6 @@ def test_nonverbal_performance_is_kept_outside_aligned_words(tmp_path: Path):
     assert abs(float(rendered[round(.75 * SAMPLE_RATE)])) > .06
 
 
-def test_structural_edits_update_the_resumable_cue_document(tmp_path: Path):
-    job = {"folder": str(tmp_path)}
-    persist_job_cues(job, [{"id": 1, "english": "Corrected"}])
-    import json
-    assert json.loads((tmp_path / "cues.json").read_text(encoding="utf-8"))[0]["english"] == "Corrected"
-
-
 def test_face_landmarks_outside_frame_do_not_crash_registry_scan():
     import numpy as np
     gray = np.zeros((100, 160), dtype=np.uint8)
@@ -299,25 +274,6 @@ def test_gpu_stage_leaves_crash_evident_state_and_commits_safe_handoff(tmp_path:
     assert json.loads(state_path.read_text(encoding="utf-8"))["status"] == "interrupted"
 
 
-def test_remux_preserves_source_stream_identity_and_disposition(tmp_path: Path):
-    source = tmp_path / "source.mkv"; mix = tmp_path / "mix.flac"; output = tmp_path / "output.mkv"
-    import subprocess
-    subprocess.run([
-        "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=24:duration=1",
-        "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-map", "0:v", "-map", "1:a",
-        "-c:v", "ffv1", "-c:a", "flac", "-metadata", "title=Preservation test",
-        "-metadata:s:a:0", "language=jpn", "-metadata:s:a:0", "title=Original programme",
-        "-disposition:a:0", "default", str(source),
-    ], check=True)
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
-                    "sine=frequency=220:duration=1", "-c:a", "flac", str(mix)], check=True)
-    remux(source, mix, output)
-    evidence = media_qc(output, 1.0, source)
-    assert evidence["streams_preserved_exactly"]
-    assert evidence["metadata_preserved"]
-    assert evidence["dub_lossless_track"]
-
-
 def test_language_identification_samples_and_same_language_guard():
     from app.services.language_id import sample_offsets, same_language
     assert sample_offsets(20) == [0.0]
@@ -328,28 +284,6 @@ def test_language_identification_samples_and_same_language_guard():
     assert not same_language({"language": "Spanish", "confidence": 0.99}, "English")
     assert normalized_options({})["allow_same_language"] is False
     assert normalized_options({"allow_same_language": 1})["allow_same_language"] is True
-
-
-def test_delivery_copies_into_the_configured_root_only(tmp_path: Path, monkeypatch):
-    from app.config import settings
-    from app.services.pipeline import deliver_outputs
-    from app.main import delivery_subdir
-    monkeypatch.setattr(settings, "dub_delivery_dir", tmp_path / "out")
-    folder = tmp_path / "job"; folder.mkdir()
-    (folder / "dubbed-english.mkv").write_bytes(b"mkv"); (folder / "qc-report.html").write_text("qc")
-    (folder / "dub.srt").write_text("1")
-    job = {"filename": "Film.mkv", "options": {"delivery_dir": "client-choice"}}
-    target = deliver_outputs(job, folder / "dubbed-english.mkv", folder / "qc-report.html",
-                             {"srt": str(folder / "dub.srt")})
-    assert target == (tmp_path / "out" / "client-choice").resolve()
-    assert sorted(p.name for p in target.iterdir()) == ["Film.english.dub.mkv", "Film.english.srt", "Film.qc.html"]
-    assert delivery_subdir("films/one") == "films/one"
-    with pytest.raises(HTTPException):
-        delivery_subdir("../escape")
-    monkeypatch.setattr(settings, "dub_delivery_dir", None)
-    assert deliver_outputs(job, folder / "dubbed-english.mkv", folder / "qc-report.html", {}) is None
-    with pytest.raises(HTTPException):
-        delivery_subdir("anything")
 
 
 def test_language_registry_routes_targets_to_a_capable_engine():
@@ -383,6 +317,6 @@ def test_a_job_starts_without_a_rights_confirmation(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "store", JobStore(tmp_path / "jobs.sqlite3"))
     monkeypatch.setattr(main.worker, "submit", submitted.append)
     film = tmp_path / "film.mkv"; film.write_bytes(b"x")
-    reply = TestClient(main.app).post("/api/jobs/local", json={"path": str(film), "options": {"target_language": "Chinese"}})
+    reply = TestClient(main.app).post("/api/jobs/local", json={"path": str(film), "options": {"subtitle_mode": "speech"}})
     assert reply.status_code == 200 and submitted == [reply.json()["id"]]
     assert "voiceRights" not in Path("web/index.html").read_text(encoding="utf-8") + Path("web/app.js").read_text(encoding="utf-8")

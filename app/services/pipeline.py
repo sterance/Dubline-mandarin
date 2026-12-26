@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import settings
-from app.services import mandarin, output as saving, profiler, singing, subtitle_script, subtitle_sync
+from app.services import mandarin, output as saving, profiler, review, singing, subtitle_script, subtitle_sync
 from app.services.cinematic import recover_roformer, recover_vocals, separate_cinematic_audio
 from app.services.analysis_cache import media_fingerprint, restore_json_artifact, store_json_artifact
 from app.services.gpu_safety import gpu_safety_summary, gpu_stage
@@ -27,7 +27,7 @@ from app.services.adapter import adapt_dialogue
 from app.services.early_translation import EarlyTranslation, merge_by_sentence
 from app.services.dialogue import analyze_performance, build_adaptive_dialogue, is_nonverbal_filler, measure_dialogue_leakage, merge_into_utterances
 from app.services.diarization import assign_diarized_speakers, diarize
-from app.services.qc import DUB_TRACK_MARKER, backtranscribe_lines, evaluate_media_qc, inspect_cues, media_qc, write_report
+from app.services.qc import backtranscribe_lines, evaluate_media_qc, inspect_cues, media_qc, write_report
 from app.services.speakers import analyze_speakers, score_speaker_similarity
 from app.services.visual_speakers import build_face_registry, register_visual_speakers
 from app.services.lipsync import apply_selective_lipsync
@@ -54,10 +54,6 @@ class PipelinePause(Exception):
 
 
 class PipelineCancel(Exception):
-    pass
-
-
-class PipelineApproval(Exception):
     pass
 
 
@@ -764,12 +760,6 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             log(f"Read the emotion of {len(unread)} line(s) from the text; the others follow the original performance")
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        if options.get("workflow_mode") == "approval" and not job.get("analysis_approved"):
-            store.update(job_id, status="paused", progress=41, stage="Translation ready for approval",
-                         cues=cues, control=None)
-            log("Approval workflow paused before the lengthy synthesis stage")
-            raise PipelineApproval()
-
         update(42, "Loading Qwen3-TTS for primary synthesis" if voice_engine == "qwen-tts" else "Loading IndexTTS in 8 GB VRAM mode")
         fallback_refs = folder / "references"
         emotion_refs = folder / "emotion-references"
@@ -1255,7 +1245,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         mastering = mix_audio(working_soundtrack, voice, mixed, duration, audio_mode, background_stem,
                               options.get("mastering_preset", "cinema"))
 
-        output = folder / "dubbed-english.mkv"
+        output, preview = folder / "dubbed-english.mkv", folder / "preview.mp4"
         try:
             if not video_stream:
                 video_override, lipsync_summary = None, {"enabled": False, "selected": 0, "completed": 0,
@@ -1277,57 +1267,56 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             log(f"Lip-sync ({lipsync_summary.get('engine', 'musetalk')}): {lipsync_summary['completed']} of {lipsync_summary['selected']} eligible utterance(s) rendered"
                 + (f"; skipped {sum(skipped.values())} (" + ", ".join(f"{v} {k}" for k, v in skipped.items()) + ")" if skipped else "")
                 + ("" if lipsync_summary.get("ready", True) else "; MuseTalk runtime not installed"))
-        update(95, "Rejoining the full-length video")
-        remux(source, mixed, output, video_override, target_language=target_language)
-        update(98, "Verifying the finished film and writing its QC report")
+        update(95, "Writing the subtitles")
+        exports = write_exports(folder, cues, matched, duration, target_language)
+        update(95.5, "Putting the dub and its subtitles with the video")
+        review.make_pending(run, source, mixed, exports, output, target_language, video_override)
+        update(96, "Checking the finished video")
         final_qc = media_qc(
-            output, duration, source, checkpoint, expected_language=iso2(target_language),
+            output, duration, None, checkpoint, expected_language=iso2(target_language),
             measure_loudness=settings.dub_measure_loudness,
         )
         final_qc["mastering"] = mastering
         final_qc["visual_lipsync"] = lipsync_summary
-        final_qc["failures"] = evaluate_media_qc(final_qc, mastering)
+        final_qc["failures"] = (evaluate_media_qc(final_qc, mastering)
+                                + review.pending_problems(output, len(review.subtitle_tracks(exports, target_language))))
         final_qc["passed"] = not final_qc["failures"]
-        update(98.5, "Writing captions, cue data, edit list, and speaker stems")
-        exports = write_exports(folder, cues, matched, duration, target_language)
         report_json, report_html = write_report(
             folder, job_id, cues, cue_qc, final_qc, (store.get(job_id) or {}).get("separation", {}),
         )
         for cue in cues:
-            cue["status"] = "needs_review" if cue.get("needs_review") else "complete"
-        if final_qc["failures"]:
-            stage = f"{target_language} dub produced · delivery QC failed ({len(final_qc['failures'])} issue(s))"
-        elif cue_qc["flagged_count"]:
-            stage = f"{target_language} dub ready · {cue_qc['flagged_count']} line(s) need review"
-        else:
-            stage = f"{target_language} dub ready · QC passed"
-        final_status = "needs_review" if final_qc["failures"] or cue_qc["flagged_count"] else "complete"
+            cue["status"] = "complete"
+        shown = 0.0
+
+        def preview_progress(value: float) -> None:
+            nonlocal shown
+            checkpoint()
+            if value - shown >= .05:
+                shown = value
+                update(97 + value * 2, "Preparing the player")
+        update(97, "Preparing the player")
+        review.make_preview(output, preview, preview_progress)
+        update(99, "Saving to the output folder")
+        # A folder that cannot be written to does not lose the dub: it stays playable from the work folder.
+        delivery_error = None
+        try:
+            output = saving.save_pending(job, output)
+        except (OSError, saving.CannotSave) as exc:
+            delivery_error = str(exc)
         elapsed = active_seconds()
         throughput = {"wall_seconds": round(elapsed, 1), "media_seconds": round(duration, 3),
                       "realtime_factor": round(elapsed / max(duration, .001), 2)}
-        store.update(job_id, status=final_status, progress=100, stage=stage, cues=cues,
+        store.update(job_id, status="complete", progress=100, stage=f"{target_language} dub ready to watch", cues=cues,
+                     review={"state": "pending"}, delivered_to=None if delivery_error else str(output), delivery_error=delivery_error,
                      output_path=str(output), output_size=output.stat().st_size, control=None,
                      qc={**cue_qc, **final_qc}, qc_report_json=str(report_json), qc_report_html=str(report_html),
                      throughput=throughput, active_processing_seconds=round(elapsed, 1),
                      active_run_started_at=None)
         store.update(job_id, exports=exports)
-        log(f"Finished the dubbed Matroska video; QC flagged {cue_qc['flagged_count']} line(s) "
-            f"and {len(final_qc['failures'])} delivery issue(s)")
-        profiler.stage("Saving the finished dub", 100)
-        try:
-            delivered = save_result(job, output, report_html, exports, final_qc["passed"], log)
-        except (OSError, saving.CannotSave) as exc:
-            # The dub itself is finished and can still be downloaded.
-            store.update(job_id, delivered_to=None, delivery_error=str(exc),
-                         replaced_original=options.get("output_mode") == "replace" and not original_source.exists())
-            log(f"The finished dub could not be saved to its destination: {exc}. Use Download instead")
-        else:
-            if delivered:
-                replaced = options.get("output_mode") == "replace" and delivered == original_source.with_suffix(".mkv")
-                store.update(job_id, delivered_to=str(delivered), delivery_error=None, replaced_original=replaced)
-                log(f"Saved the finished dub to {delivered}")
-    except PipelineApproval:
-        store.update(job_id, active_processing_seconds=round(active_seconds(), 1), active_run_started_at=None)
+        log("The finished dub could not be saved to the output folder: " + delivery_error if delivery_error
+            else f"Saved the finished dub to {output}; it is waiting for you to watch it")
+        for failure in final_qc["failures"]:
+            log(f"File check: {failure}")
     except PipelinePause:
         store.update(job_id, status="paused", stage="Paused safely", control=None,
                      active_processing_seconds=round(active_seconds(), 1), active_run_started_at=None)
@@ -2340,100 +2329,10 @@ def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> 
     return result
 
 
-def remux(source: Path, audio: Path, output: Path, video_override: Path | None = None,
-          target_language: str = "English") -> None:
-    inputs = ["-i", str(source), "-i", str(audio)]
-    video_map = "0:v?"
-    video_identity: list[str] = []
-    if video_override and video_override.is_file():
-        inputs += ["-i", str(video_override)]
-        video_map = "2:v:0"
-        # The lip-synced stream is a re-encode; give it the source stream's tags and
-        # disposition so it is the same track to players and to delivery QC.
-        probe_video = next((item for item in probe_media(source).get("streams", [])
-                            if item.get("codec_type") == "video"), {})
-        for key, value in (probe_video.get("tags") or {}).items():
-            if key.lower() not in {"encoder", "duration", "number_of_frames", "number_of_bytes", "_statistics_writing_app",
-                                   "_statistics_writing_date_utc", "_statistics_tags", "bps"} and not key.upper().startswith("BPS"):
-                video_identity += ["-metadata:s:v:0", f"{key}={value}"]
-        flags = [key for key, on in (probe_video.get("disposition") or {}).items() if on]
-        video_identity += ["-disposition:v:0", "+".join(flags) if flags else "0"]
-    # Exactly one default audio track. Original audio tracks keep every other disposition
-    # flag; QC compares original streams ignoring the default flag on audio.
-    source_streams = probe_media(source).get("streams", [])
-    original_audio = [item for item in source_streams if item.get("codec_type") == "audio"]
-    subtitles = [(item, codec) for item, codec in matroska_streams(source_streams) if item.get("codec_type") == "subtitle"]
-    subtitle_maps = [part for item, _ in subtitles for part in ("-map", f"0:{item['index']}")]
-    subtitle_codecs = [part for order, (_, codec) in enumerate(subtitles) if codec != "copy" for part in (f"-c:s:{order}", codec)]
-    dub_position = 1 if original_audio and settings.dub_audio_track == "second" else 0
-    default_position = 0        # the original when the dub is second, otherwise the dub
-    audio_maps: list[str] = []
-    audio_dispositions: list[str] = []
-    for position, stream in enumerate(original_audio):
-        placed = position if position < dub_position else position + 1
-        if placed == dub_position + 1:
-            audio_maps += ["-map", "1:a:0"]
-        audio_maps += ["-map", f"0:{stream['index']}"]
-        flags = [key for key, on in (stream.get("disposition") or {}).items() if on and key != "default"]
-        if placed == default_position:
-            flags.insert(0, "default")
-        audio_dispositions += [f"-disposition:a:{placed}", "+".join(flags) if flags else "0"]
-    if len(original_audio) <= dub_position:
-        audio_maps += ["-map", "1:a:0"]
-    run("ffmpeg", "-y", "-v", "error", *inputs,
-        "-map", video_map, *audio_maps, *subtitle_maps, "-map", "0:t?",
-        "-map_metadata", "0", "-map_chapters", "0", "-c", "copy", *subtitle_codecs, *video_identity, *audio_dispositions,
-        f"-metadata:s:a:{dub_position}", f"language={iso2(target_language)}",
-        f"-metadata:s:a:{dub_position}", f"title={target_language} {DUB_TRACK_MARKER}",
-        f"-disposition:a:{dub_position}", "default" if dub_position == default_position else "0", str(output))
-
-
 def format_duration(seconds: float) -> str:
     hours, rest = divmod(round(seconds), 3600)
     minutes, secs = divmod(rest, 60)
     return f"{hours:d}:{minutes:02d}:{secs:02d}"
-
-
-def save_result(job: dict, output: Path, report_html: Path, exports: dict, passed: bool, log: Callable) -> Path | None:
-    mode = job.get("options", {}).get("output_mode")
-    if mode == "alongside":
-        return saving.save_alongside(job, output, exports)
-    if mode == "replace":
-        return saving.replace_original(job, output, exports, passed, log)
-    return deliver_outputs(job, output, report_html, exports)
-
-
-def deliver_outputs(job: dict, output: Path, report_html: Path, exports: dict) -> Path | None:
-    """Copy the deliverables to the configured delivery root, if any.
-
-    Lets a remote client choose the destination up front instead of downloading
-    and moving files afterwards.  The destination is always inside
-    the output folder chosen on this PC, or ``settings.dub_delivery_dir`` when there is
-    none; ``options.delivery_dir`` only names a subfolder.
-    """
-    chosen = job.get("options", {}).get("output_dir")
-    root = Path(chosen) if chosen else settings.dub_delivery_dir
-    if root is None:
-        return None
-    stem = Path(str(job.get("filename", "dub"))).stem
-    lang = str(job.get("options", {}).get("target_language", "English")).lower()
-    target = (root / (job.get("options", {}).get("delivery_dir") or stem)).resolve()
-    if root.resolve() not in target.parents and target != root.resolve():
-        raise RuntimeError("Delivery folder escapes the configured delivery root")
-    target.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(output, target / f"{stem}.{lang}.dub.mkv")
-    if report_html.is_file():
-        shutil.copy2(report_html, target / f"{stem}.qc.html")
-    # Job-folder names are fixed for resume/invalidation; delivered names say what they are.
-    delivered_names = {"dialogue": f"{stem}.{lang}.dialogue.flac", "mix": f"{stem}.{lang}.mix.flac",
-                       "srt": f"{stem}.{lang}.srt", "pinyin": f"{stem}.{lang}.dub.pinyin.srt",
-                       "study": f"{stem}.{lang}.dub.study.srt", "csv": f"{stem}.cues.csv", "edl": f"{stem}.cues.edl",
-                       "clips": f"{stem}.{lang}.clips.zip"}
-    for kind, path in (exports or {}).items():
-        source = Path(str(path))
-        if source.is_file():
-            shutil.copy2(source, target / delivered_names.get(kind, source.name))
-    return target
 
 
 def write_exports(folder: Path, cues: list[dict], dialogue_dir: Path, duration: float,
@@ -2446,7 +2345,7 @@ def write_exports(folder: Path, cues: list[dict], dialogue_dir: Path, duration: 
     if mandarin.is_mandarin(target_language):
         cards = mandarin.study_cards(cues)
         write_srt(mandarin.render_cards(cards, ("hanzi",)), srt)
-        for kind, fields in (("pinyin", ("hanzi", "pinyin")), ("study", ("hanzi", "pinyin", "english"))):
+        for kind, fields in (("pinyin", ("hanzi", "pinyin")), ("study", ("hanzi", "pinyin", "english")), ("pinyin_only", ("pinyin",))):
             path = export_dir / f"dub.{kind}.srt"
             write_srt(mandarin.render_cards(cards, fields), path)
             study_files[kind] = str(path)

@@ -127,7 +127,7 @@ class JobStore:
             "processing_started_at", "active_run_started_at", "active_processing_seconds",
             "cue_count", "cue_revision", "log_revision", "current_cue", "output_size",
             "error", "control", "options", "media", "qc", "eta", "throughput",
-            "media_selection",
+            "media_selection", "review",
         )
         select = ", ".join(f"json_extract(payload, '$.{field}') AS {field}" for field in fields)
         with self._connect() as db:
@@ -137,7 +137,7 @@ class JobStore:
         summaries = []
         for row in rows:
             item = dict(row)
-            for field in ("options", "media", "qc", "media_selection", "eta", "throughput"):
+            for field in ("options", "media", "qc", "media_selection", "eta", "throughput", "review"):
                 if isinstance(item.get(field), str):
                     item[field] = json.loads(item[field])
             summaries.append(item)

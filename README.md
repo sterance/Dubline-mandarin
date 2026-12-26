@@ -46,20 +46,23 @@ Drop in any video file (with optional sidecar subtitles), select your workflow p
 ## How to Use
 
 ### 1. Ingesting Media
-- **Local Path Input (Recommended for Films):** Paste the absolute path to a local media file (e.g. `D:\Movies\Film.mkv`). This bypasses browser upload limits and avoids redundant file copies.
-- **Drag & Drop:** Drop consumer or professional media files directly into the UI.
-  - *Supported Containers:* `mkv`, `mp4`, `mov`, `avi`, `webm`, `ts`, `m2ts`, `mxf`, `wav`, `flac`, `mp3`, `m4a`, `ogg`.
-- **Subtitles:** Drop optional sidecar subtitle files (`.srt`, `.vtt`, `.sub`/`.idx`). If omitted, the pipeline runs automatic speech recognition (Qwen3-ASR & Whisper) and forced alignment.
+- **Choose video**, then **Choose subtitles** (`.srt`, `.ass`, `.ssa`, `.vtt`). Both are required: the dub is translated from the
+  words in the subtitle file. The buttons open a file window, so use a browser on the PC that runs Dubline.
+- For several videos at once, each subtitle file's name must start with its video's name (`Film.mkv`, `Film.en.srt`).
 
 ### 2. Time-Range Selection (Diagnostic / Scene Dubbing)
 - **Full Film:** Leave start/end empty to process the complete runtime.
 - **Time Slice:** Specify a custom timecode window (e.g. `20:20` to `22:00`). Dubline automatically trims and shifts subtitles and audio while maintaining full-film context for speaker identity clustering.
 
-### 3. Automation Policies
-Choose your preferred level of automation on the web dashboard:
-- **Fully Automatic (Default):** Runs unattended from ingest to final delivery. Failed cues are retried automatically with alternative candidate phrasing or fallback TTS models. Any unresolved anomalies are flagged in the final report.
-- **Review Flagged Lines:** Dubs the film and presents an editorial interface showing only cues that failed QC metrics (e.g. high WER, timing skew, or low speaker similarity) for one-click re-generation or manual editing.
-- **Approval Workflow:** Performs stem separation, diarization, transcription, and translation/adaptation, then pauses before synthesis. Allows you to review character names, edit translated lines, split/merge cues, or import custom glossaries.
+### 3. Review
+Every finished dub goes to the output folder and is **pending**. It has the dub as its only audio track; a Chinese dub has four
+subtitle tracks (hanzi + pinyin + English, hanzi + pinyin, hanzi, pinyin). Watch it on the project's page, then:
+- **Approve:** MKVToolNix adds the dub, your subtitle file and the generated subtitles to a copy of the original, without re-encoding.
+  The copy is compared with the original (picture, audio, subtitles, chapters, length). If it passes, you confirm before the old
+  original is deleted. A drive without a Recycle Bin, such as a network drive, deletes permanently; the page says so first.
+- **Reject:** the pending video goes to the Recycle Bin.
+
+`.\setup.ps1 -OnlyMkvToolNix` fetches just the portable MKVToolNix into `vendor\mkvtoolnix`.
 
 ### 4. Audio Mastering Targets
 Select the target loudness standard for the delivered English audio track:
@@ -170,17 +173,13 @@ step that fails. Open your browser at **`http://127.0.0.1:8000`**.
 ### Mandarin dubs
 
 - Line lengths and speaking speed are planned in syllables, and the speed is calibrated from the first few takes.
-- Exports add `dub.pinyin.srt` (characters + pinyin) and `dub.study.srt` (characters + pinyin + original line).
+- Exports add `dub.pinyin.srt` (characters + pinyin), `dub.pinyin_only.srt` and `dub.study.srt` (characters + pinyin + original line).
 - The pronunciation glossary takes IndexTTS markup, e.g. `银行` → `银<行|HANG2>`. It fixes the voice and the pinyin together.
-- `DUB_AUDIO_TRACK=second` (default) keeps the original soundtrack first; `first` makes the dub the default track.
 - An English subtitle file is the script: its wording is used exactly and only its timing is measured from the audio.
   Speech is recognised only when the file's times do not fit, to correct offsets, frame-rate differences and re-cuts,
   or to ignore a file for the wrong video. Without subtitles, speech recognition writes the lines.
 - `DUB_SEPARATION=0` skips splitting voices from music and effects; the dub track then holds only the new voices.
-- Songs are detected by ear and keep the original performance (`DUB_SONGS=dub` to change). **Keep** / **Dub** on a line in the
-  review screen overrides one line.
-- The page saves each dub to an output folder, alongside the original, or in place of it. Replacing needs the full
-  duration and a file that passes its checks; the original goes to the Recycle Bin.
+- Songs are detected by ear and keep the original performance (`DUB_SONGS=dub` to change).
 - Every run saves a performance log in `<output folder>/performance-logs`: a readable `.txt` with the longest stages
   first, and a `.json` with every measurement. Logs hold timings and settings, not dialogue.
 - `DUB_VISUAL_SPEAKERS=0` turns off face tracking, which is meant for live action.
@@ -194,12 +193,12 @@ step that fails. Open your browser at **`http://127.0.0.1:8000`**.
 # from any machine that can reach the server
 python scripts/dubline_send.py --server http://isengard:8000 film.mkv film.srt --out ./dubs
 python scripts/dubline_send.py --server http://isengard:8000 film.mkv --start 20:20 --end 22:00 --preset web
-python scripts/dubline_send.py --server http://isengard:8000 --remote-path /mnt/media/film.mkv   # file already on the server
+python scripts/dubline_send.py --server http://isengard:8000 --remote-path /mnt/media/film.mkv --subtitles /mnt/media/film.srt   # file already on the server
 python scripts/dubline_send.py --server http://isengard:8000 --status                            # health + job list
 python scripts/dubline_send.py --server http://isengard:8000 --job <id> --wait --exports srt,mix   # reattach later
 ```
 
-Set `DUB_DELIVERY_DIR` on the server and finished files are also copied there (`--deliver-to <folder>` picks a
+Finished videos are saved in the server's output folder, `DUB_DELIVERY_DIR` (`--deliver-to <folder>` picks a
 subfolder), which avoids the download step entirely when the server's disk is shared or mounted locally.
 `DUBLINE_SERVER` can be set instead of `--server`. The web UI at the same address works remotely too.
 The server has no authentication — keep it on a trusted LAN or behind a VPN/SSH tunnel
@@ -216,7 +215,7 @@ Dubline can be configured via environment variables or by creating a `.env` file
 | `DUB_ENGINE` | `indextts` | Primary TTS engine (`indextts` or `qwen-tts`) |
 | `DUB_WORKDIR` | `./data` | Working directory for job stems and temporary files |
 | `DUB_HOST` / `DUB_PORT` | `0.0.0.0` / `8000` | Bind address for `run.sh` |
-| `DUB_DELIVERY_DIR` | *None* | Optional folder that receives a copy of every finished dub, QC report and export |
+| `DUB_DELIVERY_DIR` | `./output` | Output folder for pending videos, until another is chosen on the page |
 | `*_RUNTIME` | auto | Interpreter of each isolated venv; auto-resolves `bin/python` or `Scripts\python.exe` |
 | `DUB_DIARIZATION_DEVICE` | `cuda` | Hardware device for diarization (`cuda` or `cpu`) |
 | `DUB_LLAMA_GPU_LAYERS` | `-1` | Number of GPU layers for LLM adaptation (`-1` = full offload) |

@@ -8,7 +8,6 @@
   <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="/static/flow.css">
   <link rel="stylesheet" href="/static/emotion.css">
-  <link rel="stylesheet" href="/static/qc.css">
   <style>.topnav{margin-left:28px}.topnav a{color:var(--muted);text-decoration:none;font-size:11px;font-weight:700}.topnav a:hover{color:var(--ink)}@media(max-width:520px){.topnav{margin-left:16px}.topnav a{font-size:10px}}</style>
 </head>
 <body>
@@ -32,13 +31,12 @@
         </div>
 
         <div class="source-card">
-          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Choose a complete film and optional subtitle files">
-            <input id="files" type="file" multiple accept="video/*,audio/*,.mkv,.mp4,.mov,.avi,.webm,.m4v,.ts,.mts,.m2ts,.mpeg,.mpg,.wmv,.mxf,.vob,.3gp,.wav,.flac,.mp3,.m4a,.aac,.ogg,.opus,.wma,.srt,.ass,.ssa,.vtt,.sub,.idx">
-            <div class="drop-art"><span>↓</span><i></i><i></i></div>
-            <div><h2>Drop your video file here</h2><p>Add an .srt, .sub or .idx in the same drop only when you have one</p></div>
-            <button class="secondary" id="chooseFiles">Choose a video</button>
+          <div class="dropzone" id="picker">
+            <div class="drop-art"><span>▶</span><i></i><i></i></div>
+            <div><h2>Choose a video and its subtitles</h2><p>The dub is translated from the words in the subtitle file, so both are needed</p></div>
+            <div class="picker-buttons"><button class="secondary" id="chooseVideo">1 · Choose video</button><button class="secondary" id="chooseSubtitles" disabled>2 · Choose subtitles</button></div>
           </div>
-          <div id="selection" class="selection hidden"></div>
+          <div id="selection" class="picked hidden"></div>
           <div class="range-card" aria-label="Film section">
             <div><strong>Duration</strong><span id="sourceDuration">Leave both times blank to dub the complete film.</span></div>
             <label><span>Start</span><input id="rangeStart" inputmode="numeric" placeholder="00:00:00" aria-label="Section start time"></label>
@@ -46,23 +44,16 @@
             <label><span>End</span><input id="rangeEnd" inputmode="numeric" placeholder="End of video" aria-label="Section end time"></label>
             <button class="ghost" id="fullRange" type="button">Full duration</button>
           </div>
-          <div class="track-card hidden" id="audioTrackRow"><label><span>Working soundtrack</span><select id="audioTrack"></select></label><label class="hidden" id="subtitleTrackLabel"><span>Dialogue subtitles</span><select id="subtitleTrack"></select></label><small>Choose the full programme tracks, not commentary, forced signs, or audio description.</small></div>
+          <div class="track-card hidden" id="audioTrackRow"><label><span>Working soundtrack</span><select id="audioTrack"></select></label><small>Choose the full programme soundtrack, not commentary or audio description.</small></div>
           <div class="track-card"><label><span>Dub into</span><select id="targetLanguage">
-            <option value="Chinese">Chinese</option><option value="English" selected>English</option><option value="French">French</option><option value="German">German</option>
+            <option value="Chinese" selected>Chinese</option><option value="English">English</option><option value="French">French</option><option value="German">German</option>
             <option value="Spanish">Spanish</option><option value="Italian">Italian</option><option value="Portuguese">Portuguese</option>
             <option value="Japanese">Japanese</option><option value="Korean">Korean</option><option value="Russian">Russian</option>
           </select></label><small>English, Spanish, Japanese and Chinese use IndexTTS-2.5; other languages are voiced by Qwen3-TTS.</small></div>
-          <fieldset class="output-card" id="outputCard">
-            <legend>Save the finished video</legend>
-            <label><input type="radio" name="outputMode" value="folder" checked><span><strong>Output folder</strong><small><span id="outputFolder">…</span> <a href="#" id="changeFolder" class="hidden">change</a></small></span></label>
-            <label><input type="radio" name="outputMode" value="alongside"><span><strong>Alongside original</strong><small>Next to the video you chose, with its subtitle files</small></span></label>
-            <label><input type="radio" name="outputMode" value="replace"><span><strong>Replace original</strong><small>The original goes to the Recycle Bin once the new file passes its checks</small></span></label>
-            <p id="outputNote" class="hidden"></p>
-          </fieldset>
+          <p class="output-line">Finished videos wait for your review in <span id="outputFolder">…</span> <a href="#" id="changeFolder" class="hidden">change</a></p>
           <details class="release-controls">
-            <summary>Review and pronunciation controls</summary>
+            <summary>Language and pronunciation controls</summary>
             <div class="control-grid">
-              <label class="check-control"><input id="approvalWorkflow" type="checkbox"><span>Pause for transcript and translation review before generating voices</span></label>
               <label class="check-control"><input id="allowSameLanguage" type="checkbox"><span>Re-voice audio that is already in the target language instead of stopping (the spoken language is identified before processing)</span></label>
               <label><span>Pronunciation glossary</span><textarea id="glossary" rows="3" placeholder="Sato = Sah-toh&#10;NGINX = engine-ex"></textarea></label>
             </div>
@@ -98,16 +89,25 @@
           <article><span>Frame</span><strong id="dimensions">—</strong></article>
         </div>
 
-        <div class="result-banner hidden" id="resultBanner">
-          <div class="result-icon" id="resultIcon">✓</div><div><p id="resultLabel">ENGLISH DUB READY</p><h2 id="resultTitle">Automatic checks complete.</h2><span id="outputSize"></span><span id="savedTo"></span></div>
-          <a class="secondary" id="qcButton">QC report</a><a class="primary" id="downloadButton">Download .mkv <b>↓</b></a>
-          <details class="export-menu"><summary>More exports</summary><div><a id="srtExport">SRT</a><a id="pinyinExport" class="hidden">SRT · Pinyin</a><a id="studyExport" class="hidden">SRT · Pinyin + original</a><a id="csvExport">CSV</a><a id="edlExport">EDL</a><a id="clipsExport">Audio package</a><a id="mixExport">Mix FLAC</a><a id="dialogueExport">Dialogue FLAC</a></div></details>
-        </div>
+        <section class="review-card hidden" id="reviewCard">
+          <div class="panel-heading"><div><p class="kicker" id="reviewLabel">PENDING</p><h2 id="reviewTitle">Watch the dub</h2></div>
+            <div class="review-tools"><label id="captionPicker"><span>Subtitles</span><select id="captionChoice"></select></label>
+            <details class="export-menu"><summary>Exports</summary><div><a id="srtExport">Subtitles</a><a id="csvExport">Lines as CSV</a><a id="mixExport">Mix FLAC</a><a id="dialogueExport">Dialogue FLAC</a></div></details></div></div>
+          <video id="player" controls preload="metadata" playsinline></video>
+          <div class="review-body">
+            <p id="reviewNote"></p>
+            <div id="mergeProgress" class="hidden"><div class="progress-track"><i id="mergeBar"></i></div><span id="mergeStep"></span></div>
+            <ul id="reviewChecks" class="hidden"></ul>
+            <p id="reviewError" class="hidden"></p>
+            <p id="savedTo"></p>
+            <div class="review-actions"><button class="primary" id="approveButton">Approve and add to the original</button><button class="ghost danger" id="rejectButton">Reject</button>
+              <button class="danger-button" id="confirmButton">Delete the old original and finish</button><button class="ghost" id="undoButton">Keep my original instead</button></div>
+          </div>
+        </section>
         <div class="error-banner hidden" id="errorBanner"><strong>Processing stopped</strong><span id="errorText"></span><button class="secondary" id="resumeButton">Retry from checkpoint</button></div>
-        <div class="approval-banner hidden" id="approvalBanner"><div><strong id="approvalTitle">Transcript and translation ready</strong><span id="approvalText">Review or edit the lines below. Voice generation will not start until you continue.</span><div class="job-track-pickers hidden" id="jobTrackPickers"><label>Programme audio<select id="jobAudioTrack"></select></label><label>Dialogue subtitles<select id="jobSubtitleTrack"></select></label></div></div><button class="primary" id="approveButton">Continue to voices →</button></div>
 
         <section class="cue-panel">
-          <div class="panel-heading"><div><p class="kicker">VOICE TIMELINE</p><h2>English lines</h2></div><div class="legend"><i></i> Precisely fitted</div></div>
+          <div class="panel-heading"><div><p class="kicker">VOICE TIMELINE</p><h2>Dubbed lines</h2></div><div class="legend"><i></i> Precisely fitted</div></div>
           <div class="cue-head"><span>TIME</span><span>DIALOGUE</span><span>VOICE</span><span>STATE</span></div>
           <div id="cueList" class="cue-list"><div class="cue-empty">Lines will appear after dialogue analysis.</div></div>
         </section>

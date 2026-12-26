@@ -7,9 +7,10 @@ import sys
 import tkinter
 from tkinter import filedialog
 
-MEDIA = ("*.mkv *.mp4 *.mov *.avi *.webm *.m4v *.ts *.mts *.m2ts *.mpeg *.mpg *.wmv *.mxf *.vob *.3gp "
-         "*.wav *.flac *.mp3 *.m4a *.aac *.ogg *.opus *.wma *.aiff *.aif")
-SUBTITLES = "*.srt *.ass *.ssa *.vtt *.sub *.idx"
+KINDS = {
+    "video": ("Choose the video", "Videos", "*.mkv *.mp4 *.mov *.avi *.webm *.m4v *.ts *.mts *.m2ts *.mpeg *.mpg *.wmv *.mxf *.vob *.3gp"),
+    "subtitles": ("Choose its original subtitles", "Subtitles", "*.srt *.ass *.ssa *.vtt"),
+}
 
 
 def main() -> None:
@@ -26,9 +27,8 @@ def main() -> None:
         chosen = filedialog.askdirectory(parent=root, title="Choose the output folder", initialdir=start)
         paths = [chosen] if chosen else []
     else:
-        paths = list(filedialog.askopenfilenames(
-            parent=root, title="Choose a video, and its subtitles if you have them", initialdir=start,
-            filetypes=[("Video, audio and subtitles", f"{MEDIA} {SUBTITLES}"), ("All files", "*.*")]))
+        title, name, patterns = KINDS[kind]
+        paths = list(filedialog.askopenfilenames(parent=root, title=title, initialdir=start, filetypes=[(name, patterns)]))
     root.destroy()
     sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(paths, ensure_ascii=False))

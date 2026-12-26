@@ -60,13 +60,11 @@ class Settings(BaseSettings):
     dub_engine: Literal["indextts", "qwen-tts", "preview"] = "indextts"
     dub_workdir: Path = BASE_DIR / "data"
     dub_host: str = "0.0.0.0"
-    # Optional server-side delivery root: finished dubs are copied to
-    # <dub_delivery_dir>/<job delivery_dir or source stem>/ as well as being downloadable.
+    # Where finished dubs go until another folder is chosen on the page.
     dub_delivery_dir: Path | None = None
     dub_port: int = Field(default=8000, ge=1, le=65535)
-    # Where the dub sits in the finished file. "second" keeps the original soundtrack as the
-    # first, default track; "first" makes the dub the default track instead.
-    dub_audio_track: Literal["first", "second"] = "second"
+    # Portable MKVToolNix, fetched by setup.ps1. It adds an approved dub to the original video.
+    mkvtoolnix_dir: Path = Path("vendor/mkvtoolnix")
     hf_token: str | None = None
 
     # --- IndexTTS primary engine -------------------------------------------
@@ -243,7 +241,7 @@ class Settings(BaseSettings):
         return value or None
 
     @field_validator(
-        "dub_workdir", "indextts_repo", "whisper_cache_dir", "qwen_asr_model",
+        "dub_workdir", "mkvtoolnix_dir", "indextts_repo", "whisper_cache_dir", "qwen_asr_model",
         "qwen_asr_escalation_model", "qwen_aligner_model", "bandit_repo", "roformer_model_dir",
         "translation_model", "translation_qc_model", "pyannote_model", "opencv_face_model_dir", "singing_model_dir",
         "qwen_tts_model", "musetalk_repo", "latentsync_repo", mode="after",

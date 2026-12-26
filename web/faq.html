@@ -52,8 +52,8 @@
         <div>
           <p class="kicker">START HERE</p>
           <h2 id="what-is-dubline">What is Dubline?</h2>
-          <p>Dubline turns a local film or audio programme into an English-language dub. It finds the dialogue, separates it from music and effects, works out who is speaking, translates and performs each line, fits those lines to the original timing, then adds a new English track to an MKV.</p>
-          <p>It is designed for an unattended full-film run. If a line or delivery check cannot be resolved automatically, the film is still produced when possible and is clearly marked <strong>Needs review</strong>.</p>
+          <p>Dubline dubs a local video, into Chinese unless you choose another language. It takes the words from the subtitle file you supply, works out who is speaking, translates and voices each line, and fits the lines to the original timing.</p>
+          <p>A run needs no attention. The finished video then waits as <strong>Pending</strong> until you watch it and decide.</p>
         </div>
         <a class="primary" href="/">Start a dub <b>→</b></a>
       </section>
@@ -64,9 +64,9 @@
           <h2 id="quick-start-title">The quickest way through</h2>
         </div>
         <div class="quick-grid">
-          <article><span>01</span><h3>Choose the source</h3><p>Drop in one film, or use its full local path for a very large file. Add matching subtitle files only if you have them.</p></article>
-          <article><span>02</span><h3>Confirm and start</h3><p>Optionally choose a section, add pronunciations, and ask Dubline to pause before voices. Confirm you have voice rights.</p></article>
-          <article><span>03</span><h3>Check the result</h3><p>Download immediately only when QC passed. If it says Needs review, inspect the report and correct the flagged lines first.</p></article>
+          <article><span>01</span><h3>Choose the source</h3><p>Choose a video, then its original subtitles. Both are needed.</p></article>
+          <article><span>02</span><h3>Start</h3><p>Optionally choose a section or add pronunciations, then start the dub.</p></article>
+          <article><span>03</span><h3>Watch and decide</h3><p>Watch the pending video on the page. Approve it to add the dub to your original, or reject it.</p></article>
         </div>
       </section>
 
@@ -79,17 +79,17 @@
         <div class="faq-results" id="faqResults">
           <section class="faq-group" data-group="start">
             <header><span>01</span><div><p>GETTING STARTED</p><h3>Sources, subtitles and the first run</h3></div></header>
-            <details class="faq-item" id="supported-files" data-search="supported file format container video audio mkv mp4 mov avi webm mxf vob wav flac mp3">
+            <details class="faq-item" id="supported-files" data-search="supported file format container video mkv mp4 mov avi webm mxf vob">
               <summary><span>Which files can I use?</span><i></i></summary>
-              <div><p>You can use common consumer and professional video containers, including MKV, MP4, MOV, AVI, WebM, MPEG, WMV, MXF, VOB, MTS/M2TS and 3GP. Audio-only programmes can be WAV, FLAC, MP3, M4A, AAC, OGG, Opus, WMA or AIFF.</p><p>Dubline needs a readable audio programme. It can process an entire source or a precise start/end section.</p></div>
+              <div><p>A video such as MKV, MP4, MOV, AVI, WebM, MPEG, WMV, MXF, VOB, MTS/M2TS or 3GP, together with its original subtitles as SRT, ASS, SSA or VTT.</p></div>
             </details>
-            <details class="faq-item" id="add-subtitles" data-search="subtitle sidecar srt ass ssa vtt sub idx embedded bitmap asr">
-              <summary><span>Do I need to provide subtitles?</span><i></i></summary>
-              <div><p>No. Dubline checks usable sidecar and embedded subtitles, then falls back to speech recognition when needed. Supported sidecars are SRT, ASS, SSA, VTT and VobSub SUB/IDX pairs.</p><p>For one uploaded film, add the subtitle in the same drop. For several films, give each sidecar the same base filename as its film. When you choose a video without subtitles, Dubline also checks for same-name sidecars beside it.</p></div>
+            <details class="faq-item" id="add-subtitles" data-search="subtitle sidecar srt ass ssa vtt required several batch">
+              <summary><span>Why do I need to provide subtitles?</span><i></i></summary>
+              <div><p>The words of the dub come from the subtitle file, so nothing is misheard. Choose the original subtitles, not ones Dubline made: a file that is already in Chinese is refused for a Chinese dub.</p><p>For several videos at once, each subtitle file’s name must start with the name of its video, such as Film.mkv and Film.en.srt.</p></div>
             </details>
-            <details class="faq-item" id="large-files" data-search="large huge file local path copy upload disk space ssd workdir">
-              <summary><span>Should I drop the film in or choose it?</span><i></i></summary>
-              <div><p>Both start the same dubbing process. <strong>Choose a video</strong> reads the file where it is, without making a second copy, and is needed to save alongside or replace the original. Drag-and-drop copies the file into the job workspace first, because the browser hides where it came from.</p><p>Intermediate stems and takes still require substantial working space. If space is tight, the operator can place the Dubline work folder on a larger SSD.</p></div>
+            <details class="faq-item" id="large-files" data-search="large huge file local path copy disk space ssd workdir">
+              <summary><span>Does Dubline copy my video first?</span><i></i></summary>
+              <div><p>No. It reads the video where it is, without making a second copy. The buttons open a file window on this PC, so they work only in a browser on the PC that runs Dubline.</p><p>Work files still need space. If it is tight, the Dubline work folder can be placed on a larger drive.</p></div>
             </details>
             <details class="faq-item" id="film-section" data-search="clip section range start end full film test sample timestamp character scan">
               <summary><span>Can I dub only part of a film?</span><i></i></summary>
@@ -105,11 +105,11 @@
             <header><span>02</span><div><p>DURING A DUB</p><h3>Automatic decisions and long-running work</h3></div></header>
             <details class="faq-item" id="what-happens" data-search="process pipeline understand separate translate voice mix qc automatic stages">
               <summary><span>What happens after I press “Dub”?</span><i></i></summary>
-              <div><p>Dubline inspects the media, chooses dialogue evidence, separates speech from music and effects, maps speakers and timing, translates scene by scene, generates and fits English performances, rebuilds the mix, adds the English track, and checks the delivered file.</p><p>The progress view groups that work into Inspect, Separate, Understand, Voice, Timeline and Video.</p></div>
+              <div><p>Dubline reads the subtitles, maps speakers and timing, translates, voices and fits each line, mixes the dub, and saves the pending video in the output folder.</p><p>The progress view groups that work into Inspect, Separate, Understand, Voice, Timeline and Video.</p></div>
             </details>
-            <details class="faq-item" id="track-choice" data-search="audio soundtrack track commentary description director subtitle forced automatic choose programme">
-              <summary><span>How does it choose the right soundtrack and subtitle track?</span><i></i></summary>
-              <div><p>It favours full programme tracks and avoids labels such as commentary, audio description, director, isolated score, music-only and karaoke. It also avoids forced/signs-only or commentary subtitles when a full dialogue track is available.</p><p>If more than one track is genuinely plausible, the job pauses and asks you to choose. Pick the full dialogue programme—not a commentary or accessibility mix.</p></div>
+            <details class="faq-item" id="track-choice" data-search="audio soundtrack track commentary description automatic choose programme">
+              <summary><span>How does it choose the right soundtrack?</span><i></i></summary>
+              <div><p>It favours full programme tracks and avoids labels such as commentary, audio description, director and music-only.</p><p>If a video has several soundtracks, the start page lets you choose. For several videos at once it chooses automatically.</p></div>
             </details>
             <details class="faq-item" id="how-long" data-search="time duration eta speed long wait gpu processing estimate overnight">
               <summary><span>How long will a film take?</span><i></i></summary>
@@ -126,38 +126,38 @@
           </section>
 
           <section class="faq-group" data-group="review">
-            <header><span>03</span><div><p>REVIEW &amp; QUALITY</p><h3>What “passed” means—and what it does not</h3></div></header>
-            <details class="faq-item" id="qc-passed" data-search="qc passed complete quality checks green release automatic">
-              <summary><span>What does “QC passed” mean?</span><i></i></summary>
-              <div><p>It means every automatic line check and delivery check produced acceptable evidence: dialogue wording, speaker similarity, timing, performance measures, clipping, leakage, loudness, stream preservation and final-file structure.</p><p>It is a strong technical gate, not a promise of creative perfection. For a public or commercial release, a human should still watch and listen to the programme.</p></div>
+            <header><span>03</span><div><p>REVIEW &amp; QUALITY</p><h3>Watching, approving and rejecting</h3></div></header>
+            <details class="faq-item" id="pending" data-search="pending review watch player output folder">
+              <summary><span>What is a pending video?</span><i></i></summary>
+              <div><p>Every finished dub goes to the output folder and waits there. It has the dub as its only audio track. A Chinese dub has four subtitle tracks: hanzi with pinyin and English, hanzi with pinyin, hanzi, and pinyin.</p><p>Open the project to watch it. The subtitle list above the player switches between them.</p></div>
             </details>
-            <details class="faq-item" id="needs-review" data-search="needs review flagged warning output produced release unresolved evidence issue">
-              <summary><span>What does “Needs review” mean?</span><i></i></summary>
-              <div><p>Dubline produced a playable dub, but one or more lines or delivery checks remain unresolved. Open the QC report and use the stated reasons rather than treating the warning as a generic failure.</p><p>Common causes include uncertain words or speakers, a translation concern, a timing/performance mismatch, overlapping voices, dialogue leakage, or a final loudness/stream-preservation problem.</p></div>
+            <details class="faq-item" id="approve" data-search="approve original merge mkvtoolnix delete confirm recycle bin checks">
+              <summary><span>What happens when I approve?</span><i></i></summary>
+              <div><p>MKVToolNix makes a copy of your original with the dub as its last audio track, plus your subtitle file and the generated subtitles. Nothing is re-encoded.</p><p>Dubline then compares that file with the original: picture, every audio track, every subtitle line, chapters and length. If anything differs, the new file is removed and your original stays.</p><p>Only when every check passes are you asked to confirm deleting the old original. It goes to the Recycle Bin, or is deleted permanently if its drive has none, such as a network drive. The page says which.</p></div>
             </details>
-            <details class="faq-item" id="edit-lines" data-search="edit fix regenerate line transcript translation timing speaker name split merge approval review">
-              <summary><span>Can I correct a line without restarting the film?</span><i></i></summary>
-              <div><p>Yes. A flagged line can be corrected and regenerated on its own. You can revise the source transcript, English line, character name and timing. In the pre-voice approval pause, you can also split or merge cues before continuing.</p><p>Changing a character name renames that recognised voice across the project. Edited audio and downstream mix/QC files are rebuilt so an old take cannot slip back into delivery.</p></div>
+            <details class="faq-item" id="reject" data-search="reject delete recycle bin pending">
+              <summary><span>What happens when I reject?</span><i></i></summary>
+              <div><p>The pending video goes to the Recycle Bin. If the output folder’s drive has none, the file stays and the page tells you. Your original is not touched.</p></div>
             </details>
-            <details class="faq-item" id="approval-workflow" data-search="approval pause before voices transcript translation review pronunciation glossary">
-              <summary><span>How do I review the translation before voices are generated?</span><i></i></summary>
-              <div><p>Open <strong>Review and pronunciation controls</strong> before starting and select the option to pause for review. Dubline completes dialogue analysis and translation, then waits before the lengthy voice stage. Edit the timeline as needed and choose <strong>Continue to voices</strong>.</p></div>
+            <details class="faq-item" id="section-approve" data-search="section range part approve test">
+              <summary><span>Why can’t I approve a section?</span><i></i></summary>
+              <div><p>A dub of only part of a video would leave the rest of the new audio track empty. You can watch it, but not add it to the full original.</p></div>
             </details>
             <details class="faq-item" id="pronunciation" data-search="pronounce pronunciation glossary names acronym spelling spoken text">
               <summary><span>How does the pronunciation glossary work?</span><i></i></summary>
-              <div><p>Add one replacement per line in the form <strong>term = spoken form</strong>, for example <strong>Sato = Sah-toh</strong>. The right-hand text is sent to speech generation while the English subtitle wording remains unchanged.</p><p>Use it for names, acronyms and unusual terms. It is a literal project-wide replacement, so choose entries that will not accidentally match ordinary words.</p></div>
+              <div><p>Add one replacement per line in the form <strong>term = spoken form</strong>, for example <strong>Sato = Sah-toh</strong>. The right-hand text is sent to speech generation while the subtitle wording remains unchanged.</p><p>Use it for names, acronyms and unusual terms. It is a literal project-wide replacement, so choose entries that will not accidentally match ordinary words.</p></div>
             </details>
           </section>
 
           <section class="faq-group" data-group="delivery">
             <header><span>04</span><div><p>FILES &amp; DELIVERY</p><h3>Masters, tracks and useful handoffs</h3></div></header>
-            <details class="faq-item" id="main-output" data-search="output mkv download english track original video streams chapters metadata flac default">
-              <summary><span>What is in the downloaded MKV?</span><i></i></summary>
-              <div><p>The MKV keeps the original picture, original streams, chapters and container metadata, then adds an English-labelled FLAC delivery track. The new dub is non-default, so the source’s existing default-track choices are not silently changed.</p><p>FLAC describes the delivery codec. It does not mean AI-generated speech is mathematically identical to a studio recording or free of synthesis artefacts.</p></div>
+            <details class="faq-item" id="main-output" data-search="output mkv original video streams chapters audio subtitle tracks">
+              <summary><span>What is in the video after approval?</span><i></i></summary>
+              <div><p>Everything the original had, then the dub as the last audio track, your original subtitles, and the generated subtitle tracks. The original’s default tracks stay the default. The result is always an MKV.</p></div>
             </details>
-            <details class="faq-item" id="extra-exports" data-search="exports srt csv edl zip clips stems mix dialogue flac qc report">
+            <details class="faq-item" id="extra-exports" data-search="exports srt csv mix dialogue flac">
               <summary><span>What else can I export?</span><i></i></summary>
-              <div><p>Completed projects expose an English SRT, cue CSV, 24 fps CMX-style EDL, a ZIP of per-line audio, the English mix FLAC and the dialogue-only FLAC. The workspace also retains per-character stems and detailed cue state for production handoff.</p></div>
+              <div><p>The <strong>Exports</strong> menu above the player has the subtitles, the lines as CSV, the mix and the dialogue on its own.</p></div>
             </details>
             <details class="faq-item" id="surround-atmos" data-search="stereo 5.1 7.1 surround atmos multichannel m&e dme bed objects">
               <summary><span>Does it create surround sound or Atmos?</span><i></i></summary>

@@ -1,9 +1,5 @@
 const $ = (selector) => document.querySelector(selector);
-const state = { files: [], sources: [], picked: null, canBrowse: false, jobs: [], activeId: null, activeJob: null, polling: null, mediaDuration: null, cuePage: 1 };
-const videoExt = /\.(mkv|mp4|mov|avi|webm|m4v|ts|mts|m2ts|mpeg|mpg|wmv|mxf|vob|3gp)$/i;
-const audioExt = /\.(wav|flac|mp3|m4a|aac|ogg|opus|wma|aiff|aif)$/i;
-const subExt = /\.(srt|ass|ssa|vtt|sub|idx)$/i;
-const chunkSize = 16 * 1024 * 1024;
+const state = { videos: [], subtitles: [], canBrowse: false, playing: null, jobs: [], activeId: null, activeJob: null, polling: null, mediaDuration: null, cuePage: 1 };
 
 document.addEventListener('DOMContentLoaded', () => {
   bindUI(); loadSystem(); loadOutput(); loadJobs();
@@ -11,20 +7,10 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 function bindUI() {
-  const drop = $('#dropzone'), input = $('#files');
-  $('#chooseFiles').onclick = (event) => { event.stopPropagation(); chooseVideo(); };
-  drop.onclick = chooseVideo;
-  drop.onkeydown = (event) => { if (event.target === drop && (event.key === 'Enter' || event.key === ' ')) chooseVideo(); };
-  input.onclick = event => event.stopPropagation();
-  input.onchange = () => selectFiles([...input.files]);
-  for (const name of ['dragenter', 'dragover']) drop.addEventListener(name, event => { event.preventDefault(); drop.classList.add('dragging'); });
-  for (const name of ['dragleave', 'drop']) drop.addEventListener(name, event => { event.preventDefault(); drop.classList.remove('dragging'); });
-  drop.addEventListener('drop', event => selectFiles([...event.dataTransfer.files]));
-  $('#startDub').onclick = () => state.picked ? startPicked() : uploadAndStart();
+  $('#chooseVideo').onclick = chooseVideos;
+  $('#chooseSubtitles').onclick = chooseSubtitles;
+  $('#startDub').onclick = startDub;
   $('#changeFolder').onclick = changeFolder;
-  document.querySelectorAll('input[name=outputMode]').forEach(input => input.onchange = () => {
-    localStorage.setItem('outputMode', outputMode() === 'alongside' ? 'alongside' : 'folder'); updateOutput();
-  });
   $('#fullRange').onclick = () => { $('#rangeStart').value = ''; $('#rangeEnd').value = ''; updateRangeCopy(); };
   $('#rangeStart').oninput = updateRangeCopy;
   $('#rangeEnd').oninput = updateRangeCopy;
@@ -34,7 +20,12 @@ function bindUI() {
   $('#pauseButton').onclick = () => control('pause');
   $('#cancelButton').onclick = () => control('cancel');
   $('#resumeButton').onclick = () => control('resume');
-  $('#approveButton').onclick = approvePending;
+  $('#approveButton').onclick = () => reviewStep('approve');
+  $('#rejectButton').onclick = () => { if (confirm('Reject this dub? The pending video goes to the Recycle Bin.')) reviewStep('reject'); };
+  $('#undoButton').onclick = () => reviewStep('undo');
+  $('#confirmButton').onclick = () => reviewStep('confirm', {permanent: Boolean(state.activeJob?.review?.original_permanent)});
+  $('#captionChoice').onchange = showCaptions;
+  $('#player').onloadedmetadata = showCaptions;    // the browser may have switched on another track by itself
 }
 
 async function loadSystem() {
@@ -55,43 +46,40 @@ async function loadSystem() {
   } catch { $('#systemState').querySelector('span').textContent = 'Local service unavailable'; }
 }
 
-function selectFiles(files) {
-  const accepted = files.filter(file => videoExt.test(file.name) || audioExt.test(file.name) || subExt.test(file.name));
-  const videos = accepted.filter(file => videoExt.test(file.name) || audioExt.test(file.name) || file.type.startsWith('video/') || file.type.startsWith('audio/'));
-  if (!videos.length) return toast('Choose at least one video or audio programme.');
-  state.files = accepted;
-  state.sources = videos;
-  state.picked = null;
-  showSelection(videos, accepted.filter(file => !videos.includes(file)));
-  $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = ''; $('#subtitleTrack').innerHTML = '';
-  inspectBrowserDuration(videos[0]);
+function subtitlesFor(video) {
+  // One video takes the one file chosen for it; several are matched by name, so "Film.en.srt" belongs to "Film.mkv".
+  const stem = video.name.replace(/\.[^.]+$/,'').toLowerCase();
+  const found = state.videos.length === 1 ? state.subtitles : state.subtitles.filter(file => file.name.toLowerCase().startsWith(stem));
+  return found.length === 1 ? found[0] : null;
 }
 
-function showSelection(videos, extras) {
-  const video = videos[0];
-  $('#selection').classList.remove('hidden');
-  $('#selection').innerHTML = `<div class="file-icon">▶</div><div><strong>${videos.length === 1 ? escapeHtml(video.name) : `${videos.length} media files queued as separate jobs`}</strong><span>${formatBytes(videos.reduce((sum,item)=>sum+item.size,0))} · ${extras.length ? extras.map(x => escapeHtml(x.name)).join(', ') : 'Embedded subtitles will be checked'}</span></div><button aria-label="Clear selection">×</button>`;
-  $('#selection button').onclick = () => {
-    state.files = []; state.sources = []; state.picked = null; state.mediaDuration = null;
-    $('#files').value = ''; $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = ''; $('#subtitleTrack').innerHTML = '';
-    $('#selection').classList.add('hidden'); $('#startDub').disabled = true; updateRangeCopy();
-  };
-  $('#startDub').disabled = false; updateOutput();
+function showSelection() {
+  const {videos} = state;
+  $('#selection').classList.toggle('hidden', !videos.length);
+  $('#selection').innerHTML = videos.map((video, index) => { const subtitles = subtitlesFor(video); return `<div class="selection"><div class="file-icon">▶</div><div><strong>${escapeHtml(video.name)}</strong><span>${formatBytes(video.size)}</span><span class="${subtitles ? '' : 'missing'}">${subtitles ? escapeHtml(subtitles.name) : (state.subtitles.length ? 'No single subtitle file matches this video by name' : 'Subtitles still needed')}</span></div><button data-index="${index}" aria-label="Remove ${escapeHtml(video.name)}">×</button></div>`; }).join('');
+  $('#selection').querySelectorAll('button').forEach(button => button.onclick = () => {
+    state.videos.splice(Number(button.dataset.index), 1);
+    if (!state.videos.length) { state.subtitles = []; state.mediaDuration = null; }
+    $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = '';
+    showSelection(); updateRangeCopy();
+    if (state.videos.length) probePicked().catch(error => toast(error.message));
+  });
+  $('#chooseSubtitles').disabled = !videos.length;
+  $('#startDub').disabled = !videos.length || !videos.every(subtitlesFor);
+  $('#startDub').firstChild.textContent = videos.length > 1 ? `Dub ${videos.length} videos ` : 'Dub the video ';
 }
 
 function options() {
   const glossary = Object.fromEntries($('#glossary').value.split(/\r?\n/).map(line => line.split(/\s*=\s*/,2)).filter(parts => parts.length === 2 && parts[0] && parts[1]));
-  return { source_language: 'auto', target_language: $('#targetLanguage').value || 'English', subtitle_mode: 'auto',
+  return { source_language: 'auto', target_language: $('#targetLanguage').value || 'Chinese', subtitle_mode: 'sidecar',
     audio_mode: 'separate', engine: 'indextts', emotion_mode: 'auto',
-    workflow_mode: $('#approvalWorkflow').checked ? 'approval' : 'automatic', mastering_preset: 'cinema',
+    mastering_preset: 'cinema',
     range_start: parseClock($('#rangeStart').value), range_end: parseClock($('#rangeEnd').value),
     audio_stream_index: $('#audioTrack').value === '' ? null : Number($('#audioTrack').value), glossary,
-    subtitle_stream_index: $('#subtitleTrack').value === '' ? null : Number($('#subtitleTrack').value),
-    allow_same_language: $('#allowSameLanguage').checked, output_mode: outputMode() };
+    allow_same_language: $('#allowSameLanguage').checked };
 }
 
 function validateRange() {
-  if (outputProblem()) throw new Error(outputProblem());
   const start = parseClock($('#rangeStart').value), end = parseClock($('#rangeEnd').value);
   if ($('#rangeStart').value.trim() && start === null) throw new Error('Enter the start as MM:SS or HH:MM:SS.');
   if ($('#rangeEnd').value.trim() && end === null) throw new Error('Enter the end as MM:SS or HH:MM:SS.');
@@ -100,72 +88,46 @@ function validateRange() {
   if (state.mediaDuration && end !== null && end > state.mediaDuration + .25) throw new Error('The section end is beyond the film length.');
 }
 
-async function uploadAndStart() {
-  const button = $('#startDub'); button.disabled = true;
-  try {
-    validateRange();
-    let job;
-    for (const source of state.sources) {
-      const stem=source.name.replace(/\.[^.]+$/,'').toLowerCase();
-      const matching=state.files.filter(file=>subExt.test(file.name) && (state.sources.length===1 || file.name.replace(/\.[^.]+$/,'').toLowerCase()===stem));
-      const jobFiles=[source,...matching];
-      const specs = jobFiles.map(file => ({ name: file.name, size: file.size, kind: kindFor(file) }));
-      job = await api('/api/jobs', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({files: specs, options: options()}) });
-      state.activeId = job.id; showJob(job);
-      for (let index = 0; index < jobFiles.length; index++) {
-        const file = jobFiles[index], upload = job.uploads[index]; let offset = upload.received || 0;
-        while (offset < file.size) {
-          const body = file.slice(offset, Math.min(file.size, offset + chunkSize));
-          const response = await fetch(`/api/jobs/${job.id}/files/${upload.id}`, { method:'PUT', headers:{'Upload-Offset':String(offset)}, body });
-          const data = await response.json();
-          if (!response.ok && response.status !== 409) throw new Error(data.detail || 'Upload interrupted');
-          offset = data.offset;
-          const sent = jobFiles.slice(0,index).reduce((sum,f)=>sum+f.size,0)+offset;
-          renderUpload(sent/jobFiles.reduce((sum,f)=>sum+f.size,0)*100,file.name);
-        }
-      }
-      job = await api(`/api/jobs/${job.id}/finalize`, {method:'POST'});
-    }
-    renderJob(job); await loadJobs(); toast(`${state.sources.length} job${state.sources.length===1?'':'s'} queued.`);
-  } catch (error) { toast(error.message); button.disabled = false; }
+async function pick(kind, beside) {
+  return (await api('/api/pick', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({kind, beside})})).files;
 }
 
-async function chooseVideo() {
-  if (!state.canBrowse) return $('#files').click();
+async function chooseVideos() {
   try {
-    const picked = (await api('/api/pick', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({kind:'media'})})).files;
-    if (!picked.length) return;
-    const videos = picked.filter(file => !subExt.test(file.name)), subtitles = picked.filter(file => subExt.test(file.name));
-    // Subtitles in another folder can be picked separately, after the video.
-    if (videos.length) state.picked = {videos, subtitles};
-    else if (state.picked) state.picked.subtitles = subtitles;
-    else return toast('Choose the video first, then its subtitles.');
-    state.files = []; state.sources = [];
-    showSelection(state.picked.videos, state.picked.subtitles);
-    if (videos.length) await probePicked();
+    const videos = await pick('video');
+    if (!videos.length) return;
+    state.videos = videos; state.subtitles = [];
+    showSelection(); await probePicked();
   } catch (error) { toast(error.message); }
 }
 
-function subtitlesFor(video, videos, subtitles) {
-  const stem = name => name.replace(/\.[^.]+$/,'').toLowerCase();
-  return videos.length === 1 ? subtitles : subtitles.filter(file => stem(file.name) === stem(video.name));
+async function chooseSubtitles() {
+  try {
+    const subtitles = await pick('subtitles', state.videos[0].path);
+    if (!subtitles.length) return;
+    if (state.videos.length === 1 && subtitles.length > 1) return toast('Choose one subtitle file for this video.');
+    state.subtitles = subtitles; showSelection();
+  } catch (error) { toast(error.message); }
 }
 
-async function startPicked() {
+async function startDub() {
   const button = $('#startDub'); button.disabled = true;
   try {
     validateRange();
-    const {videos, subtitles} = state.picked; let job;
-    for (const video of videos) {
-      const jobOptions = {...options()};
-      // The track pickers describe the first file, so a batch chooses its tracks automatically.
-      if (videos.length > 1) { jobOptions.audio_stream_index = null; jobOptions.subtitle_stream_index = null; }
-      job = await api('/api/jobs/local', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
-        path:video.path, subtitles:subtitlesFor(video, videos, subtitles).map(file => file.path), options:jobOptions})});
+    let job; const count = state.videos.length;
+    while (state.videos.length) {
+      const video = state.videos[0], subtitles = subtitlesFor(video), jobOptions = options();
+      // The track picker describes the first file, so a batch chooses its tracks automatically.
+      if (count > 1) jobOptions.audio_stream_index = null;
+      job = await api('/api/jobs/local', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({path:video.path, subtitles:subtitles.path, options:jobOptions})});
+      // Forget each one as it is queued, so trying again after an error does not queue it twice.
+      if (state.videos.length > 1) state.subtitles = state.subtitles.filter(file => file !== subtitles); else state.subtitles = [];
+      state.videos.shift();
     }
-    state.activeId = job.id; showJob(job); await loadJobs(); toast(`${videos.length} job${videos.length === 1 ? '' : 's'} queued.`);
+    state.mediaDuration = null; $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = ''; updateRangeCopy();
+    state.activeId = job.id; showJob(job); await loadJobs(); toast(`${count} video${count === 1 ? '' : 's'} queued.`);
   } catch (error) { toast(error.message); }
-  button.disabled = false;
+  showSelection();
 }
 
 async function loadOutput() {
@@ -174,10 +136,9 @@ async function loadOutput() {
     state.canBrowse = output.can_browse;
     showFolder(output.folder);
     $('#changeFolder').classList.toggle('hidden', !output.can_browse);
+    if (!output.can_browse) $('#picker p').textContent = 'Files can only be chosen in a browser on the PC that runs Dubline';
+    $('#chooseVideo').disabled = !output.can_browse;
   } catch { /* The system status line already reports a missing service. */ }
-  // Replacing is never remembered: it has to be chosen each time.
-  if (localStorage.getItem('outputMode') === 'alongside') $('input[name=outputMode][value=alongside]').checked = true;
-  updateOutput();
 }
 
 function showFolder(folder) { $('#outputFolder').innerHTML = escapeHtml(folder).replace(/[\\/]/g, '$&<wbr>'); }
@@ -190,23 +151,8 @@ async function changeFolder(event) {
   } catch (error) { toast(error.message); }
 }
 
-function outputMode() { return $('input[name=outputMode]:checked').value; }
-
-function outputProblem() {
-  const mode = outputMode();
-  if (mode !== 'folder' && state.sources.length) return 'Your browser hides where dropped files came from. Use “Choose a video” for this option, or save to the output folder.';
-  if (mode !== 'folder' && !state.canBrowse) return 'This option only works in a browser on the PC that runs Dubline.';
-  if (mode === 'replace' && ($('#rangeStart').value.trim() || $('#rangeEnd').value.trim())) return 'Replacing needs the full duration, because a section would lose the rest of the video.';
-  return '';
-}
-
-function updateOutput() {
-  const problem = outputProblem();
-  $('#outputNote').textContent = problem; $('#outputNote').classList.toggle('hidden', !problem);
-}
-
 async function probePicked() {
-  const {path} = state.picked.videos[0];
+  const {path} = state.videos[0];
   const info = await api('/api/media/probe', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({path})});
   state.mediaDuration = Number(info.duration);
   const tracks = info.audio_streams || [], select = $('#audioTrack');
@@ -214,26 +160,10 @@ async function probePicked() {
   $('#audioTrackRow').classList.toggle('hidden', tracks.length < 2);
   const preferred = tracks.find(track => track.default && !/commentary|description/i.test(track.title)) || tracks[0];
   if (preferred) select.value = String(preferred.index);
-  const subtitles = (info.subtitle_streams || []).filter(track=>track.text), subtitleSelect = $('#subtitleTrack');
-  subtitleSelect.innerHTML = `<option value="">Automatic / ASR</option>` + subtitles.map(track => `<option value="${track.index}">${escapeHtml(`${track.title} · ${track.language} · ${track.codec}${track.forced ? ' · forced' : ''}`)}</option>`).join('');
-  $('#subtitleTrackLabel').classList.toggle('hidden', subtitles.length < 2);
   updateRangeCopy(); return info;
 }
 
-function inspectBrowserDuration(file) {
-  state.mediaDuration = null; updateRangeCopy();
-  const video = document.createElement('video'), url = URL.createObjectURL(file);
-  video.preload = 'metadata';
-  video.onloadedmetadata = () => {
-    state.mediaDuration = Number.isFinite(video.duration) ? video.duration : null;
-    URL.revokeObjectURL(url); updateRangeCopy();
-  };
-  video.onerror = () => URL.revokeObjectURL(url);
-  video.src = url;
-}
-
 function updateRangeCopy() {
-  updateOutput();
   const start = parseClock($('#rangeStart').value), end = parseClock($('#rangeEnd').value);
   if (start !== null || end !== null) {
     const finish = end !== null ? formatCueTime(end) : (state.mediaDuration ? formatCueTime(state.mediaDuration) : 'end');
@@ -241,13 +171,6 @@ function updateRangeCopy() {
   } else {
     $('#sourceDuration').textContent = state.mediaDuration ? `${formatCueTime(state.mediaDuration)} detected · complete film selected.` : 'Leave both times blank to dub the complete film.';
   }
-}
-
-function kindFor(file) {
-  if (/\.idx$/i.test(file.name)) return 'subtitle_index';
-  if (subExt.test(file.name)) return 'subtitle';
-  if (audioExt.test(file.name) || file.type.startsWith('audio/')) return 'audio';
-  return 'video';
 }
 
 async function loadJobs() {
@@ -270,7 +193,7 @@ async function loadJobs() {
 function renderJobList() {
   const list = $('#jobList');
   if (!state.jobs.length) { list.innerHTML = '<div class="list-empty">No projects yet</div>'; return; }
-  list.innerHTML = state.jobs.map(job => { const passed = job.status === 'complete' && !Number(job.qc?.flagged_count || 0) && job.qc?.passed !== false; return `<button class="job-item ${job.id === state.activeId ? 'active':''}" data-id="${job.id}"><span class="job-thumb">${passed ? '✓' : (['complete','needs_review'].includes(job.status) ? '!' : '▶')}</span><span><strong>${escapeHtml(job.filename)}</strong><small>${labelStatus(job)} · ${relativeTime(job.updated_at)}</small></span><i style="--p:${Number(job.progress)||0}"></i></button>`; }).join('');
+  list.innerHTML = state.jobs.map(job => { const mark = ({added:'✓', rejected:'×', pending:'●', merged:'●'})[job.review?.state] || (['complete','needs_review'].includes(job.status) ? '✓' : '▶'); return `<button class="job-item ${job.id === state.activeId ? 'active':''}" data-id="${job.id}"><span class="job-thumb">${mark}</span><span><strong>${escapeHtml(job.filename)}</strong><small>${labelStatus(job)} · ${relativeTime(job.updated_at)}</small></span><i style="--p:${Number(job.progress)||0}"></i></button>`; }).join('');
   list.querySelectorAll('.job-item').forEach(button => button.onclick = async () => {
     state.activeId = button.dataset.id;
     try { state.activeJob = await api(`/api/jobs/${state.activeId}`); showJob(state.activeJob); }
@@ -280,24 +203,17 @@ function renderJobList() {
 }
 
 function showCreate() {
-  state.activeId = null; state.activeJob = null; $('#jobView').classList.add('hidden'); $('#createView').classList.remove('hidden'); renderJobList();
+  state.activeId = null; state.activeJob = null; stopPlayer(); $('#jobView').classList.add('hidden'); $('#createView').classList.remove('hidden'); renderJobList();
 }
 
 function showJob(job) {
   state.activeJob = job; $('#createView').classList.add('hidden'); $('#jobView').classList.remove('hidden'); renderJob(job); renderJobList();
 }
 
-function renderUpload(percent, filename) {
-  const job = { id:state.activeId, filename, status:'uploading', stage:`Uploading ${filename}`, progress:percent, cues:[], logs:['Sending the source in restart-safe 16 MB pieces'] };
-  renderJob(job);
-}
-
 function renderJob(job) {
   if (!job) return;
   const progress = Math.max(0, Math.min(100, Number(job.progress)||0));
   const complete = ['complete','needs_review'].includes(job.status), failed = job.status === 'error';
-  const deliveryFailed = complete && job.qc?.passed === false;
-  const cueReview = complete && Number(job.qc?.flagged_count || 0) > 0;
   $('#jobTitle').textContent = job.filename;
   $('#jobStatus').textContent = labelStatus(job).toUpperCase();
   $('#jobStatus').className = `kicker status-${job.status}`;
@@ -319,135 +235,99 @@ function renderJob(job) {
   $('#lineCount').textContent = (job.cues?.length || job.cue_count) ? (job.cues?.length || job.cue_count).toLocaleString() : '—';
   $('#runtime').textContent = job.media ? formatTime(job.media.duration) : '—';
   $('#dimensions').textContent = job.media?.width ? `${job.media.width} × ${job.media.height}` : '—';
-  renderCues(job.cues || [], job.status === 'needs_review' || (complete && job.options?.workflow_mode === 'review'), job.status === 'paused');
+  renderCues(job.cues || []);
   $('#logList').innerHTML = (job.logs || []).map(item => `<p>${escapeHtml(item)}</p>`).join('') || '<p>No notes yet.</p>';
-  $('#resultBanner').classList.toggle('hidden', !complete);
-  $('#resultBanner').classList.toggle('delivery-failed', deliveryFailed || cueReview);
+  for (const part of ['.progress-card', '#metrics', '#progressRing']) $(part).classList.toggle('hidden', complete);
+  renderReview(job, complete);
   $('#errorBanner').classList.toggle('hidden', !failed);
-  const awaitingApproval = job.status === 'paused' && job.stage === 'Translation ready for approval';
-  const awaitingTrack = job.status === 'awaiting_selection';
-  $('#approvalBanner').classList.toggle('hidden', !(awaitingApproval || awaitingTrack));
-  $('#approvalTitle').textContent = awaitingTrack ? 'Choose the programme tracks' : 'Transcript and translation ready';
-  $('#approvalText').textContent = awaitingTrack ? 'Choose dialogue audio—not commentary or audio description—and the full dialogue subtitle track when one is useful.' : 'Review or edit the lines below. Voice generation will not start until you continue.';
-  $('#jobTrackPickers').classList.toggle('hidden', !awaitingTrack);
-  $('#approveButton').textContent = awaitingTrack ? 'Start automatic dub →' : 'Continue to voices →';
-  if (awaitingTrack) {
-    const audio=(job.media_selection?.audio_streams || []), subtitles=(job.media_selection?.subtitle_streams || []);
-    $('#jobAudioTrack').innerHTML = audio.map(track=>`<option value="${track.index}">${escapeHtml(`${track.ordinal+1}. ${track.title} · ${track.language} · ${track.channels}ch`)}</option>`).join('');
-    const preferredAudio=audio.find(track=>track.default&&!/commentary|description|director|isolated|music only|karaoke/i.test(track.title))
-      || audio.find(track=>!/commentary|description|director|isolated|music only|karaoke/i.test(track.title)) || audio[0];
-    if(preferredAudio)$('#jobAudioTrack').value=String(preferredAudio.index);
-    $('#jobSubtitleTrack').innerHTML = `<option value="">Automatic / ASR</option>`+subtitles.map(track=>`<option value="${track.index}">${escapeHtml(`${track.title} · ${track.language}${track.forced?' · forced':''}`)}</option>`).join('');
-    const preferredSubtitle=subtitles.find(track=>!track.forced&&!/commentary|director|signs|songs|trivia/i.test(track.title));
-    if(preferredSubtitle)$('#jobSubtitleTrack').value=String(preferredSubtitle.index);
-  }
   $('#pauseButton').classList.toggle('hidden', !['processing','queued'].includes(job.status));
   $('#cancelButton').classList.toggle('hidden', !['processing','queued','paused','uploading','awaiting_selection'].includes(job.status));
-  if (complete) {
-    $('#downloadButton').href = `/api/jobs/${job.id}/download`; $('#qcButton').href = `/api/jobs/${job.id}/qc`;
-    $('#srtExport').href = `/api/jobs/${job.id}/export/srt`; $('#csvExport').href = `/api/jobs/${job.id}/export/csv`;
-    for (const kind of ['pinyin', 'study']) {
-      $(`#${kind}Export`).href = `/api/jobs/${job.id}/export/${kind}`;
-      $(`#${kind}Export`).classList.toggle('hidden', !job.exports?.[kind]);
-    }
-    $('#edlExport').href = `/api/jobs/${job.id}/export/edl`; $('#clipsExport').href = `/api/jobs/${job.id}/export/clips`;
-    $('#mixExport').href = `/api/jobs/${job.id}/export/mix`; $('#dialogueExport').href = `/api/jobs/${job.id}/export/dialogue`;
-    $('#resultIcon').textContent = (deliveryFailed || cueReview) ? '!' : '✓';
-    $('#resultLabel').textContent = deliveryFailed ? 'DUB PRODUCED · DELIVERY QC FAILED' : (cueReview ? 'DUB PRODUCED · LINES NEED REVIEW' : `${(job.options?.target_language || 'English').toUpperCase()} DUB READY`);
-    $('#resultTitle').textContent = (deliveryFailed || cueReview) ? 'Review the flagged evidence before release.' : 'Every automatic check passed.';
-    $('#outputSize').textContent = `${formatBytes(job.output_size)} Matroska video · ${job.qc?.flagged_count || 0} flagged line(s) · ${(job.qc?.failures || []).length} delivery issue(s)`;
-  }
-  $('#savedTo').textContent = job.delivery_error ? `Not saved: ${job.delivery_error}` : (job.delivered_to ? `Saved to ${job.delivered_to}` : '');
   if (failed) $('#errorText').textContent = job.error || 'An unknown error occurred.';
 }
 
-function renderCues(cues, flaggedOnly=false, editable=false) {
+function renderReview(job, complete) {
+  const review = job.review || {}, state_ = review.state, watching = complete && ['pending','merging','merged'].includes(state_);
+  $('#reviewCard').classList.toggle('hidden', !complete);
+  if (!complete) return stopPlayer();
+  if (watching) startPlayer(job); else stopPlayer();
+  $('#player').classList.toggle('hidden', !watching); $('#captionPicker').classList.toggle('hidden', !watching);
+  const section = Boolean(job.options?.range_start) || job.options?.range_end != null;
+  const [label, title, note] = {
+    pending: ['PENDING', 'Watch the dub', section ? 'Only a section was dubbed, so it cannot be added to the full original. The file stays in the output folder until you reject it.'
+      : 'Approving copies this dub and its subtitles onto your original video, without re-encoding. You confirm once more before anything is deleted.'],
+    merging: ['ADDING TO THE ORIGINAL', 'Making and checking the new file', 'Your original is not touched while this runs.'],
+    merged: ['ONE LAST STEP', 'The new file passed every check', deletionNote(review)],
+    added: ['DONE', 'The dub is part of your original video', ''],
+    rejected: ['REJECTED', 'This dub was rejected', ''],
+  }[state_] || ['FINISHED', 'Finished before reviews were added', 'This video was made by an earlier version, so there is nothing to approve here.'];
+  $('#reviewLabel').textContent = label; $('#reviewTitle').textContent = title; $('#reviewNote').textContent = note;
+  $('#mergeProgress').classList.toggle('hidden', state_ !== 'merging');
+  $('#mergeBar').style.width = `${Number(review.progress) || 0}%`;
+  $('#mergeStep').textContent = `${review.step || ''} · ${Math.round(Number(review.progress) || 0)}%`;
+  const checks = ['pending','merged'].includes(state_) ? (review.checks || []) : [];
+  $('#reviewChecks').classList.toggle('hidden', !checks.length);
+  $('#reviewChecks').innerHTML = checks.map(check => `<li class="${check.passed ? '' : 'failed'}">${check.passed ? '✓' : '×'} ${escapeHtml(check.name)}</li>`).join('');
+  const problems = [review.error, review.note, job.delivery_error && `Not saved to the output folder: ${job.delivery_error}`,
+    ...(watching ? (job.qc?.failures || []).map(item => `File check: ${item}`) : [])].filter(Boolean);
+  $('#reviewError').classList.toggle('hidden', !problems.length); $('#reviewError').textContent = problems.join('\n');
+  $('#savedTo').textContent = job.delivered_to && state_ !== 'rejected' && state_ !== 'merged' ? `Saved in ${job.delivered_to}` : '';
+  for (const [button, shown] of [['approve', state_ === 'pending' && !section], ['reject', state_ === 'pending'], ['confirm', state_ === 'merged'], ['undo', state_ === 'merged']])
+    $(`#${button}Button`).classList.toggle('hidden', !shown);
+  $('#confirmButton').textContent = review.original_permanent ? 'Permanently delete the old original' : 'Delete the old original and finish';
+  for (const kind of ['srt','csv','mix','dialogue']) $(`#${kind}Export`).href = `/api/jobs/${job.id}/export/${kind}`;
+}
+
+function deletionNote(review) {
+  const name = path => String(path).split(/[\\/]/).pop();
+  return [`Folder: ${String(review.original).slice(0, -name(review.original).length)}`,
+    `Old original (${formatBytes(review.original_size)}): ${review.original_permanent ? 'DELETED PERMANENTLY. Its drive has no Recycle Bin, so this cannot be undone.' : 'moved to the Recycle Bin.'}`,
+    `New file (${formatBytes(review.merged_size)}): takes its place as ${name(review.target)}`,
+    `Pending video: ${review.pending_permanent ? 'stays in the output folder, because its drive has no Recycle Bin.' : 'moved to the Recycle Bin.'}`].join('\n\n');
+}
+
+function startPlayer(job) {
+  if (state.playing === job.id) return;           // the page refreshes every few seconds; the video must not
+  state.playing = job.id;
+  const player = $('#player'), captions = job.captions || [];
+  player.innerHTML = captions.map(item => `<track kind="subtitles" srclang="zh" label="${escapeHtml(item.name)}" src="/api/jobs/${job.id}/captions/${item.kind}">`).join('');
+  player.src = `/api/jobs/${job.id}/preview`;
+  $('#captionChoice').innerHTML = captions.map(item => `<option>${escapeHtml(item.name)}</option>`).join('') + '<option value="">Off</option>';
+  showCaptions();
+}
+
+function showCaptions() {
+  for (const track of $('#player').textTracks) track.mode = track.label === $('#captionChoice').value ? 'showing' : 'disabled';
+}
+
+function stopPlayer() {
+  if (!state.playing) return;
+  state.playing = null;
+  const player = $('#player'); player.pause(); player.removeAttribute('src'); player.innerHTML = ''; player.load();
+}
+
+async function reviewStep(step, body) {
+  const buttons = document.querySelectorAll('.review-actions button'); buttons.forEach(button => button.disabled = true);
+  // Let go of the preview first, so Windows can remove it.
+  if (step === 'reject' || step === 'confirm') stopPlayer();
+  try {
+    const job = await api(`/api/jobs/${state.activeId}/review/${step}`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body || {})});
+    state.activeJob = job; renderJob(job); await loadJobs();
+  } catch (error) { toast(error.message); renderJob(state.activeJob); }
+  buttons.forEach(button => button.disabled = false);
+}
+
+function renderCues(cues) {
   const list = $('#cueList');
-  if (flaggedOnly) cues = cues.filter(cue => cue.needs_review);
   if (!cues.length) { list.innerHTML = '<div class="cue-empty">Lines will appear after dialogue analysis.</div>'; return; }
   const visible = cues.slice(0, state.cuePage * 500);
-  list.innerHTML = visible.map(cue => { const voice=cue.speaker_id==null?'Identifying…':(cue.speaker||'Uncertain voice'); return `<div class="cue-row ${cue.needs_review ? 'needs-review':''}"><time>${formatCueTime(cue.start)}<small>${formatCueTime(cue.end)}</small></time><div><strong>${escapeHtml((cue.nonverbal_filler ? cue.source : cue.english) || '')}</strong><span>${escapeHtml(cue.nonverbal_filler ? 'Original audio kept' : cue.needs_review ? `Needs review · ${(cue.review_reasons || []).join('; ')}` : (cue.performance_source || cue.emotion || 'analysis pending'))}</span></div><span class="voice-name"><i>${cue.speaker_id==null?'…':initials(voice)}</i>${escapeHtml(voice)}</span>${editable ? `<div class="cue-edit-actions"><button class="cue-fix" data-cue="${cue.id}" data-text="${escapeHtml(cue.english || '')}">Edit</button><button class="cue-split" data-cue="${cue.id}">Split</button><button class="cue-merge" data-cue="${cue.id}">Merge</button>${cue.keep_original || !cue.nonverbal_filler ? `<button class="cue-keep" data-cue="${cue.id}" data-keep="${cue.keep_original ? '' : '1'}">${cue.keep_original ? 'Dub' : 'Keep'}</button>` : ''}</div>` : (cue.needs_review ? `<div class="cue-edit-actions"><button class="cue-fix" data-cue="${cue.id}" data-text="${escapeHtml(cue.english || '')}">Fix</button><button class="cue-takes" data-cue="${cue.id}">Takes</button></div>` : `<span class="cue-state ${cue.status}">${cue.status === 'complete' || cue.status === 'voiced' ? '✓ Passed' : 'Waiting'}</span>`)}</div>`; }).join('') + (visible.length < cues.length ? `<button class="cue-more">Show the next ${Math.min(500,cues.length-visible.length)} lines</button>` : '');
-  list.querySelectorAll('.cue-fix').forEach(button => button.onclick = () => editAndRegenerate(button));
-  list.querySelectorAll('.cue-split').forEach(button => button.onclick = () => splitCue(button.dataset.cue));
-  list.querySelectorAll('.cue-merge').forEach(button => button.onclick = () => mergeCue(button.dataset.cue));
-  list.querySelectorAll('.cue-keep').forEach(button => button.onclick = () => keepOriginal(button));
-  list.querySelectorAll('.cue-takes').forEach(button => button.onclick = () => restoreTake(button.dataset.cue));
-  const more = list.querySelector('.cue-more'); if (more) more.onclick = () => { state.cuePage += 1; renderCues(cues, false, editable); };
-}
-
-async function editAndRegenerate(button) {
-  const cue = (state.activeJob?.cues || []).find(item=>String(item.id)===String(button.dataset.cue));
-  const source = prompt('Correct the source transcript.', cue?.source || '');
-  if (source === null) return;
-  const revised = prompt('Edit the adapted English dialogue.', button.dataset.text);
-  if (!revised) return;
-  const speaker = prompt('Character / voice name (renames this voice throughout the project).', cue?.speaker || '');
-  if (speaker === null || !speaker.trim()) return;
-  const startText = prompt('Line start (MM:SS or HH:MM:SS).', formatCueTime(cue?.start || 0));
-  if (startText === null) return;
-  const endText = prompt('Line end (MM:SS or HH:MM:SS).', formatCueTime(cue?.end || 0));
-  if (endText === null) return;
-  const start=parseClock(startText), end=parseClock(endText);
-  if(start===null || end===null || end<=start)return toast('Enter a valid start and an end after it.');
-  const unchanged = revised.trim() === String(cue?.english || '').trim()
-    && source.trim() === String(cue?.source || '').trim()
-    && speaker.trim() === String(cue?.speaker || '').trim()
-    && Math.abs(start-Number(cue?.start||0))<.001 && Math.abs(end-Number(cue?.end||0))<.001;
-  if (unchanged) return;
-  try {
-    const edited = await api(`/api/jobs/${state.activeId}/cues/${button.dataset.cue}`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({source:source.trim(),english:revised.trim(),speaker_name:speaker.trim(),start,end})});
-    if (state.activeJob?.stage === 'Translation ready for approval') {
-      state.activeJob = edited; renderJob(edited); toast('Translation updated. Continue when the cue sheet is ready.');
-    } else {
-      const job = await api(`/api/jobs/${state.activeId}/cues/${button.dataset.cue}/regenerate`, {method:'POST'});
-      state.activeJob = job; renderJob(job); toast('The corrected line is queued for regeneration.');
-    }
-  } catch (error) { toast(error.message); }
-}
-
-async function keepOriginal(button) {
-  try {
-    const job = await api(`/api/jobs/${state.activeId}/cues/${button.dataset.cue}`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({keep_original:Boolean(button.dataset.keep)})});
-    state.activeJob = job; renderJob(job);
-    toast(button.dataset.keep ? 'This line keeps its original audio.' : 'This line will be dubbed.');
-  } catch (error) { toast(error.message); }
-}
-
-async function splitCue(cueId) {
-  const cue=(state.activeJob?.cues||[]).find(item=>String(item.id)===String(cueId)); if(!cue)return;
-  const atText=prompt('Split at absolute timeline time (MM:SS or HH:MM:SS).',formatCueTime((Number(cue.start)+Number(cue.end))/2)); if(!atText)return;
-  const at=parseClock(atText); if(at===null)return toast('Enter a valid split time.');
-  const first=prompt('First English line.',cue.english||''); if(!first)return;
-  const second=prompt('Second English line.',''); if(!second)return;
-  try{state.activeJob=await api(`/api/jobs/${state.activeId}/cues/${cueId}/split`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({at,first_text:first,second_text:second})});renderJob(state.activeJob);}catch(error){toast(error.message);}
-}
-
-async function mergeCue(cueId) {
-  if(!confirm('Merge this line with the following line? All voice takes will be regenerated.'))return;
-  try{state.activeJob=await api(`/api/jobs/${state.activeId}/cues/${cueId}/merge-next`,{method:'POST'});renderJob(state.activeJob);}catch(error){toast(error.message);}
-}
-
-async function restoreTake(cueId) {
-  try {
-    const takes=await api(`/api/jobs/${state.activeId}/cues/${cueId}/takes`); if(!takes.length)return toast('No earlier takes are stored for this line.');
-    const choice=prompt(`Choose a take ID:\n${takes.map(t=>`${t.id} · ${t.files.join(', ')}`).join('\n')}`,takes[0].id); if(!choice)return;
-    state.activeJob=await api(`/api/jobs/${state.activeId}/cues/${cueId}/takes/${encodeURIComponent(choice)}/restore`,{method:'POST'});renderJob(state.activeJob);toast('Prior take restored and queued for final QC.');
-  } catch(error){toast(error.message);}
+  list.innerHTML = visible.map(cue => { const voice=cue.speaker_id==null?'Identifying…':(cue.speaker||'Uncertain voice'); return `<div class="cue-row"><time>${formatCueTime(cue.start)}<small>${formatCueTime(cue.end)}</small></time><div><strong>${escapeHtml((cue.nonverbal_filler ? cue.source : cue.english) || '')}</strong><span>${escapeHtml(cue.nonverbal_filler ? 'Original audio kept' : (cue.source || ''))}</span></div><span class="voice-name"><i>${cue.speaker_id==null?'…':initials(voice)}</i>${escapeHtml(voice)}</span><span class="cue-state ${cue.status}">${['complete','voiced','preserved','needs_review'].includes(cue.status) ? '✓ Voiced' : 'Waiting'}</span></div>`; }).join('') + (visible.length < cues.length ? `<button class="cue-more">Show the next ${Math.min(500,cues.length-visible.length)} lines</button>` : '');
+  const more = list.querySelector('.cue-more'); if (more) more.onclick = () => { state.cuePage += 1; renderCues(cues); };
 }
 
 async function control(action) {
   if (!state.activeId) return;
   try { const job = await api(`/api/jobs/${state.activeId}/control/${action}`, {method:'POST'}); state.activeJob = job; renderJob(job); }
   catch (error) { toast(error.message); }
-}
-
-async function approvePending() {
-  if (!state.activeId) return;
-  if (state.activeJob?.status === 'awaiting_selection') {
-    try { const subtitle=$('#jobSubtitleTrack').value; const job=await api(`/api/jobs/${state.activeId}/media-tracks`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({audio_index:Number($('#jobAudioTrack').value),subtitle_index:subtitle===''?null:Number(subtitle)})}); state.activeJob=job;renderJob(job); }
-    catch(error){toast(error.message);} return;
-  }
-  control('resume');
 }
 
 async function api(url, options) {
@@ -457,8 +337,9 @@ async function api(url, options) {
 }
 
 function labelStatus(job) {
-  if (job.status === 'complete' && (Number(job.qc?.flagged_count || 0) || job.qc?.passed === false)) return 'Needs review';
-  return ({uploading:'Uploading',awaiting_selection:'Choose tracks',queued:'Queued',processing:'Dubbing',paused:'Paused',cancelled:'Cancelled',complete:'QC passed',needs_review:'Needs review',error:'Needs attention'})[job.status] || job.status;
+  const review = ({pending:'Pending',merging:'Adding to original',merged:'Confirm deletion',added:'Added to original',rejected:'Rejected'})[job.review?.state];
+  if (job.status === 'complete' && review) return review;
+  return ({uploading:'Uploading',queued:'Queued',processing:'Dubbing',paused:'Paused',cancelled:'Cancelled',complete:'Finished',needs_review:'Finished',error:'Needs attention'})[job.status] || job.status;
 }
 function formatBytes(bytes=0) { if (!bytes) return '0 B'; const units=['B','KB','MB','GB','TB'], i=Math.min(units.length-1,Math.floor(Math.log(bytes)/Math.log(1024))); return `${(bytes/1024**i).toFixed(i?1:0)} ${units[i]}`; }
 function formatTime(seconds=0) { const h=Math.floor(seconds/3600), m=Math.floor(seconds%3600/60), s=Math.floor(seconds%60); return h ? `${h}h ${m}m` : `${m}:${String(s).padStart(2,'0')}`; }

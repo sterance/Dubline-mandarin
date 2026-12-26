@@ -9,8 +9,8 @@ import soundfile as sf
 
 from app.config import settings
 from app.services import adapter_worker, mandarin
-from app.services.pipeline import remux, write_exports
-from app.services.qc import DUB_TRACK_MARKER, media_qc, normalize_words
+from app.services.pipeline import write_exports
+from app.services.qc import normalize_words
 from app.services.subtitles import assign_subtitles_to_speech, parse_srt
 
 
@@ -165,37 +165,13 @@ def test_study_exports_match_the_final_dub(tmp_path):
     assert [block[1] for block in plain] == ["他在银行里走了半天。", "门锁了吗？", "我听见有人。"]
     assert [block[-1] for block in study[1:]] == ["Is the door locked?", "I can hear someone."]
     assert study[0][0] == "00:00:01,000 --> 00:00:03,160"        # the card may not run into the next line
+    assert [block[1] for block in parse_blocks(exports["pinyin_only"])][0] == "tā zài yínháng lǐ zǒu le bàntiān."
     assert "<" not in Path(exports["pinyin"]).read_text(encoding="utf-8").replace("-->", "")
     assert "study" not in write_exports(tmp_path, cues, clips, 10.0, "English")
 
 
 def parse_blocks(path):
     return [block.split("\n")[1:] for block in Path(path).read_text(encoding="utf-8").strip().split("\n\n")]
-
-
-# --- track order ----------------------------------------------------------------------------
-
-@pytest.mark.parametrize("position,originals", [("second", 1), ("second", 2), ("first", 2), ("second", 0)])
-def test_dub_track_position(tmp_path, monkeypatch, position, originals):
-    monkeypatch.setattr(settings, "dub_audio_track", position)
-    source, mix, output = tmp_path / "s.mkv", tmp_path / "m.flac", tmp_path / "o.mkv"
-    audio = [arg for i in range(originals) for arg in ("-f", "lavfi", "-i", f"sine=frequency={300 + i * 200}:duration=2")]
-    maps = [arg for i in range(originals) for arg in ("-map", f"{i + 1}:a", f"-metadata:s:a:{i}", "language=eng", f"-metadata:s:a:{i}", f"title=Original {i}")]
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=size=64x64:rate=24:duration=2", *audio, "-map", "0:v", *maps,
-                    "-c:v", "ffv1", "-c:a", "flac", str(source)], check=True)
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=2,volume=-20dB", "-c:a", "flac", str(mix)], check=True)
-    remux(source, mix, output, target_language="Chinese")
-    streams = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a", "-show_streams", "-of", "json", str(output)],
-                                        capture_output=True, text=True, encoding="utf-8", check=True).stdout)["streams"]
-    titles = [s["tags"]["title"] for s in streams]
-    where = 1 if position == "second" and originals else 0
-    assert len(titles) == originals + 1 and DUB_TRACK_MARKER in titles[where] and streams[where]["tags"]["language"] == "zho"
-    assert [t for t in titles if "Original" in t] == [f"Original {i}" for i in range(originals)]
-    assert [s["disposition"]["default"] for s in streams] == [1] + [0] * originals
-    evidence = media_qc(output, 2.0, source, expected_language="zho")
-    assert evidence["streams_preserved_exactly"] and evidence["dub_lossless_track"]
-    alone = media_qc(mix, 2.0)
-    assert evidence["integrated_lufs"] == pytest.approx(alone["integrated_lufs"], abs=.2)      # measured the dub, not the original
 
 
 def test_face_tracking_can_be_disabled(tmp_path, monkeypatch):

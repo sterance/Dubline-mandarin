@@ -1,6 +1,7 @@
 # .\setup.ps1                 everything except the optional MuseTalk lip-sync stack
 # .\setup.ps1 -WithMuseTalk   also install MuseTalk (real faces only; not useful for animation)
-param([switch]$WithMuseTalk)
+# .\setup.ps1 -OnlyMkvToolNix  just the tool that adds an approved dub to the original video
+param([switch]$WithMuseTalk, [switch]$OnlyMkvToolNix)
 $ErrorActionPreference = "Stop"
 $env:PYTHONUTF8 = "1"
 # Windows PowerShell does not stop when a program such as git or python fails; this does.
@@ -10,6 +11,23 @@ function Assert-Native([string]$Step) {
 $ProjectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Upstream = Join-Path $ProjectRoot "vendor\index-tts"
 Set-Location -LiteralPath $ProjectRoot
+# Portable MKVToolNix: nothing is installed outside this folder.
+$MkvMerge = Join-Path $ProjectRoot "vendor\mkvtoolnix\mkvmerge.exe"
+if (-not (Test-Path -LiteralPath $MkvMerge)) {
+    $MkvZip = Join-Path $ProjectRoot "vendor\mkvtoolnix-64-bit-103.0.zip"
+    New-Item -ItemType Directory -Force -Path (Split-Path $MkvZip) | Out-Null
+    curl.exe -L --fail --output $MkvZip "https://mkvtoolnix.download/windows/releases/103.0/mkvtoolnix-64-bit-103.0.zip"
+    Assert-Native "downloading MKVToolNix"
+    if ((Get-FileHash -LiteralPath $MkvZip -Algorithm SHA256).Hash -ne "C860A10C707CB1EE587D1464F6171842F2ADA3BB6F031DFFF55FEC75542F0417") {
+        Remove-Item -LiteralPath $MkvZip
+        throw "MKVToolNix failed its integrity check"
+    }
+    Expand-Archive -LiteralPath $MkvZip -DestinationPath (Join-Path $ProjectRoot "vendor") -Force
+    Remove-Item -LiteralPath $MkvZip
+}
+& $MkvMerge --version
+Assert-Native "checking MKVToolNix"
+if ($OnlyMkvToolNix) { return }
 foreach ($Tool in "git", "python", "ffmpeg", "ffprobe", "curl.exe") {
     if (-not (Get-Command $Tool -ErrorAction SilentlyContinue)) { throw "$Tool is not installed or not on PATH." }
 }

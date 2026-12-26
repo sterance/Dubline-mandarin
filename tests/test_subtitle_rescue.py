@@ -107,21 +107,6 @@ def test_sung_cues_are_kept_and_marks_are_read(tmp_path):
     assert singing.music_marks(path) == [(1.0, 2.0), (5.0, 6.0)]
 
 
-def test_keep_toggle_and_review_survive_an_edit(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app import main
-    from app.store import JobStore
-    store = JobStore(tmp_path / "jobs.sqlite3")
-    monkeypatch.setattr(main, "store", store)
-    store.create({"id": "j", "filename": "x", "folder": str(tmp_path), "status": "paused", "stage": "Translation ready for approval", "logs": [],
-                  "cues": [{"id": 1, "start": 0, "end": 2, "source": "Hello there", "english": "你好", "speaker_id": 1}]})
-    client = TestClient(main.app)
-    job = client.patch("/api/jobs/j/cues/1", json={"keep_original": True}).json()
-    assert job["cues"][0]["nonverbal_filler"] and job["stage"] == "Translation ready for approval"
-    job = client.patch("/api/jobs/j/cues/1", json={"keep_original": False}).json()
-    assert not job["cues"][0]["nonverbal_filler"] and job["cues"][0]["english"] == "你好"
-
-
 @pytest.mark.parametrize("channels", [1, 2, 6])
 def test_recovery_models_always_get_stereo(tmp_path, channels):
     import numpy as np

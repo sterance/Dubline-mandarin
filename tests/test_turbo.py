@@ -92,9 +92,11 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
     assert timed == ([4] if middle else []) and matched == ([1] if middle else [])
     assert "speaker-references" not in voiced[1]["reference"]        # an uncertain speaker keeps the line's own voice
     assert prepared == [1]
-    delivered = {path.name for path in (tmp_path / "finished").rglob("*") if path.is_file()}
-    assert {"Invented film.chinese.dub.mkv", "Invented film.chinese.srt"} <= delivered
-    assert not any(name.endswith(("clips.zip", ".edl")) for name in delivered)
+    # Finished means waiting for the person: one video in the output folder, and something to play.
+    assert [path.name for path in (tmp_path / "finished").glob("*.*")] == ["Invented film.chinese.dub.mkv"]
+    assert job["status"] == "complete" and job["review"] == {"state": "pending"} and Path(job["output_path"]).is_file()
+    kinds = [item["codec_type"] for item in pipeline.probe_media(Path(job["output_path"]))["streams"]]
+    assert kinds == ["video", "audio", *["subtitle"] * 4] and (tmp_path / "jobs" / "one" / "preview.mp4").is_file()
 
 
 def test_only_a_card_that_carries_on_is_joined():
