@@ -70,7 +70,7 @@ function options() {
   const glossary = Object.fromEntries($('#glossary').value.split(/\r?\n/).map(line => line.split(/\s*=\s*/,2)).filter(parts => parts.length === 2 && parts[0] && parts[1]));
   return { source_language: 'auto', target_language: $('#targetLanguage').value || 'Chinese', subtitle_mode: 'sidecar',
     audio_mode: 'separate', engine: 'indextts', emotion_mode: 'auto',
-    mastering_preset: 'cinema',
+    mastering_preset: 'broadcast',
     audio_stream_index: $('#audioTrack').value === '' ? null : Number($('#audioTrack').value), glossary,
     allow_same_language: $('#allowSameLanguage').checked };
 }

@@ -88,10 +88,16 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
     monkeypatch.setattr(pipeline, "adapt_dialogue", translate)
     monkeypatch.setattr(pipeline, "synthesize_voice_lines", voice)
 
+    def separate(soundtrack, voices, background, progress, checkpoint):
+        frames = sf.info(str(soundtrack)).frames
+        sf.write(background, .05 * np.sin(np.arange(frames) * 2 * np.pi * 1500 / 48_000), 48_000, format="FLAC")
+        voices.write_bytes(b"voices"); progress(1.0)
+    monkeypatch.setattr(pipeline, "separate_cinematic_audio", separate)
+
     store = JobStore(tmp_path / "jobs.db")
     store.create({"id": "one", "status": "queued", "folder": str(tmp_path / "jobs" / "one"), "input_path": str(film),
                   "filename": film.name, "sidecars": [str(script)], "logs": [],
-                  "options": {"target_language": "Chinese", "engine": "indextts", "audio_mode": "replace",
+                  "options": {"target_language": "Chinese", "engine": "indextts", "audio_mode": "separate",
                               "output_dir": str(tmp_path / "finished")}})
     shown, save = [], store.update
     monkeypatch.setattr(store, "update", lambda *a, **k: (shown.append(str(k.get("stage"))), save(*a, **k))[1])
@@ -113,11 +119,48 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
     assert timed == ([4] if middle else []) and matched == ([1] if middle else [])
     assert "speaker-references" not in voiced[1]["reference"]        # an uncertain speaker keeps the line's own voice
     assert prepared == [1]
+    # Music and effects play where nobody speaks, and nothing of the original voices (220 Hz) is left.
+    mixed, rate = sf.read(tmp_path / "jobs" / "one" / "english-mix.flac", always_2d=True)
+    quiet = mixed[int(11.5 * rate):int(13 * rate), 0]
+    pitch = lambda hertz: 2 * abs(np.mean(quiet * np.exp(-2j * np.pi * hertz * np.arange(len(quiet)) / rate)))
+    assert pitch(1500) > .01 and pitch(220) < .02 * pitch(1500)
+    assert float(pipeline.loudnorm_measure(tmp_path / "jobs" / "one" / "english-mix.flac", -23, 18)["input_i"]) == pytest.approx(-23, abs=.3)
+    assert not list((tmp_path / "jobs" / "one").glob("*.partial.flac"))
     # Finished means waiting for the person: one video in the output folder, and something to play.
     assert [path.name for path in (tmp_path / "finished").glob("*.*")] == ["Invented film.chinese.dub.mkv"]
     assert job["status"] == "complete" and job["review"] == {"state": "pending"} and Path(job["output_path"]).is_file()
     kinds = [item["codec_type"] for item in pipeline.probe_media(Path(job["output_path"]))["streams"]]
     assert kinds == ["video", "audio", *["subtitle"] * 4] and (tmp_path / "jobs" / "one" / "preview.mp4").is_file()
+
+
+def test_a_shout_keeps_the_original_sound_but_not_its_neighbours(tmp_path):
+    from app.services.dialogue import is_nonverbal_filler
+    assert is_nonverbal_filler("D'oh!") and not is_nonverbal_filler("47.")
+    rate = 48_000
+    sf.write(tmp_path / "film.flac", np.full(rate * 6, .5), rate)
+    sf.write(tmp_path / "bed.flac", np.full(rate * 6, .1), rate)
+    cues = [{"start": 1.0, "end": 1.99}, {"start": 2.0, "end": 2.5, "nonverbal_filler": True}, {"start": 2.51, "end": 3.0},
+            {"start": 4.0, "end": 5.0}, {"start": 4.2, "end": 4.6, "nonverbal_filler": True}]       # shouted over a line
+    assert pipeline.keep_original_shouts(tmp_path / "film.flac", tmp_path / "bed.flac", cues, tmp_path / "out.flac") == 1
+    heard, _ = sf.read(tmp_path / "out.flac")
+    assert heard[int(2.25 * rate)] == pytest.approx(.5, abs=.001)
+    outside = np.r_[heard[:int(1.99 * rate)], heard[int(2.51 * rate):]]
+    assert np.allclose(outside, .1, atol=.001) and np.abs(np.diff(heard)).max() < .001        # no clicks
+
+
+@pytest.mark.parametrize("channels,louder", [(1, 1), (2, 1), (1, 2.5)])
+def test_every_mix_gets_the_same_loudness_and_keeps_its_ending(tmp_path, channels, louder):
+    rate, time = 48_000, np.arange(48_000 * 4) / 48_000
+    bed = louder * .1 * np.sin(2 * np.pi * 1500 * time)
+    speech = louder * .2 * np.sin(2 * np.pi * 300 * time) * (time < 2)
+    sf.write(tmp_path / "bed.flac", np.stack([bed] * channels, 1), rate)
+    sf.write(tmp_path / "voice.flac", np.stack([speech] * 2, 1), rate)
+    pipeline.mix_audio(tmp_path / "bed.flac", tmp_path / "voice.flac", tmp_path / "mix.flac", 4.0, "separate", tmp_path / "bed.flac")
+    mix, _ = sf.read(tmp_path / "mix.flac", always_2d=True)
+    level = lambda hertz, a, b: 2 * abs(np.mean(mix[int(a * rate):int(b * rate), 0] * np.exp(-2j * np.pi * hertz * time[int(a * rate):int(b * rate)])))
+    assert float(pipeline.loudnorm_measure(tmp_path / "mix.flac", -23, 18)["input_i"]) == pytest.approx(-23, abs=.3)
+    assert level(1500, .5, 1.5) < .6 * level(1500, 2.8, 3.3) < level(300, .5, 1.5)       # the background dips under speech
+    assert len(mix) == rate * 4 and level(1500, 3.9, 3.99) == pytest.approx(level(1500, 2.8, 3.3), rel=.03)
 
 
 def test_only_a_card_that_carries_on_is_joined():

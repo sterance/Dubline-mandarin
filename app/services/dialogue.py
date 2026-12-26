@@ -215,6 +215,8 @@ def is_nonverbal_filler(text: str) -> bool:
     so such lines keep the original performance instead."""
     import re
     stripped = str(text).strip()
+    if re.search(r"\d", stripped):
+        return False                             # "47." is spoken
     alpha = re.findall(r"[^\W\d_]", stripped, re.UNICODE)
     if len(alpha) < 2:
         return bool(stripped)                    # empty stays non-filler (handled elsewhere)

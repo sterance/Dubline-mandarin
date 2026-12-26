@@ -102,9 +102,11 @@ class Settings(BaseSettings):
     dub_diarization_batch_size: int = Field(default=4, ge=1, le=32)
     dub_diarization_cpu_threads: int = Field(default=8, ge=1, le=12)
     opencv_face_model_dir: Path = Path("vendor/opencv-face")
-    # Split voices from music and effects. Off = the dub track holds only the new voices: no music,
-    # no effects and none of the original speech.
+    # Work from separated voices throughout: samples, timing, speakers and the mix. This also leaves
+    # original speech in the dub wherever no line covers it. Off = work from the untouched soundtrack.
     dub_separation: bool = True
+    # With separation off: play the original music, effects and shouts under the dub. Off = voices only.
+    dub_background: bool = True
     # Songs keep the original performance ("keep") or are spoken by the dub voices ("dub").
     dub_songs: Literal["keep", "dub"] = "keep"
     singing_model_dir: Path = Path("vendor/ced-mini")
@@ -208,7 +210,7 @@ class Settings(BaseSettings):
     dub_second_engine: bool = True            # try Qwen3-TTS on lines that stay difficult
     dub_measure_pitch: bool = True
     dub_match_tone: bool = True               # match each line's tone and room to the original
-    dub_measure_loudness: bool = True         # measured mastering and a final loudness check
+    dub_measure_loudness: bool = True         # measure the finished video's loudness once more
     dub_extra_exports: bool = True            # edit list, line clips and one track per speaker
 
     # --- GPU pacing between isolated inference calls ------------------------

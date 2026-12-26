@@ -61,7 +61,7 @@ subtitle tracks (hanzi + pinyin + English, hanzi + pinyin, hanzi, pinyin). Watch
 `.\setup.ps1 -OnlyMkvToolNix` fetches just the portable MKVToolNix into `vendor\mkvtoolnix`.
 
 ### 3. Audio Mastering Targets
-Select the target loudness standard for the delivered English audio track:
+Every dub is measured after mixing and brought to a standard loudness with one gain. The page uses EBU R128; the scripts can choose:
 - **Cinema (−27 LUFS / −2 dBTP):** Dialogue-gated theatrical dynamic range standard.
 - **EBU R128 / Broadcast (−23 LUFS / −1 dBTP):** Standard television broadcast delivery.
 - **Web / Streaming (−16 LUFS / −1 dBTP):** High-loudness target for online platforms.
@@ -174,7 +174,8 @@ step that fails. Open your browser at **`http://127.0.0.1:8000`**.
 - An English subtitle file is the script: its wording is used exactly and only its timing is measured from the audio.
   Speech is recognised only when the file's times do not fit, to correct offsets, frame-rate differences and re-cuts,
   or to ignore a file for the wrong video. Without subtitles, speech recognition writes the lines.
-- `DUB_SEPARATION=0` skips splitting voices from music and effects; the dub track then holds only the new voices.
+- `DUB_SEPARATION=0` takes voice samples, timing and speakers from the untouched soundtrack. Bandit v2 is then used only for the
+  music and effects under the dub (`DUB_BACKGROUND=0` for voices only). Lines that are just a shout ("D'oh!") keep the original sound.
 - Songs are detected by ear and keep the original performance (`DUB_SONGS=dub` to change).
 - Every run saves a performance log in `<output folder>/performance-logs`: a readable `.txt` with the longest stages
   first, and a `.json` with every measurement. Logs hold timings and settings, not dialogue.

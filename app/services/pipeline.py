@@ -391,10 +391,14 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             log(f"Seeded {copied} upstream artifact(s) from job {seed_job} (tier: {seed_tier}); those stages are reused, not re-run")
 
         audio_mode = options.get("audio_mode", "separate")
+        music_and_effects: Path | None = None
         if audio_mode == "separate" and not settings.dub_separation:
-            # Bypass: understand and clone from the untouched soundtrack, deliver dub voices only.
+            # Understand and clone from the untouched soundtrack; separation only supplies what plays under the dub.
             audio_mode = options["audio_mode"] = "replace"
-            log("Voice/music separation is off (DUB_SEPARATION=0); the dub track contains only the new voices")
+            if settings.dub_background:
+                music_and_effects = folder / "music-and-effects.flac"
+            else:
+                log("The original music and effects are off (DUB_BACKGROUND=0); the dub track contains only the new voices")
         background_stem: Path | None = None
         working_soundtrack = folder / "working-soundtrack-48k.flac"
         if not working_soundtrack.is_file():
@@ -403,6 +407,19 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             # audio starts a frame or two after the video.
             run("ffmpeg", "-y", "-v", "error", "-i", str(source), "-map", f"0:{working_audio['index']}",
                 "-vn", "-af", "aresample=async=1:first_pts=0", "-ar", "48000", "-c:a", "flac", str(working_soundtrack))
+        if music_and_effects and not music_and_effects.is_file():
+            update(7, "Separating music and effects from the original voices")
+            # Renamed only when finished, so a run closed half-way never leaves half a background behind.
+            unfinished, original_voices = folder / "music-and-effects.partial.flac", folder / "original-voices.partial.flac"
+            with gpu_stage(folder, "Bandit music and effects separation", checkpoint):
+                separate_cinematic_audio(
+                    working_soundtrack, original_voices, unfinished,
+                    lambda value: update(7 + value * 17, f"Separating music and effects · {value * 100:.0f}%"), checkpoint)
+            original_voices.unlink(missing_ok=True)
+            unfinished.replace(music_and_effects)
+            store.update(job_id, separation={"model": "Bandit v2 multilingual", "sample_rate": 48000, "background": True,
+                                             "bed_source": "Bandit music + effects"})
+            log("Bandit v2 separated the music and effects that will play under the dub")
         dialogue_source: Path = working_soundtrack
         if audio_mode == "separate":
             source_audio_streams = [stream for stream in probe.get("streams", []) if stream.get("codec_type") == "audio"]
@@ -1158,8 +1175,16 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 f" (range {balance['min_db']:+.1f}…{balance['max_db']:+.1f})")
             voice = balanced
         update(89, "Balancing dialogue with the source soundtrack")
-        mastering = mix_audio(working_soundtrack, voice, mixed, duration, audio_mode, background_stem,
-                              options.get("mastering_preset", "cinema"))
+        if music_and_effects:
+            bed = folder / "music-effects-and-shouts.flac"
+            shouts = keep_original_shouts(working_soundtrack, music_and_effects, cues, bed)
+            mastering = mix_audio(working_soundtrack, voice, mixed, duration, "separate", bed,
+                                  options.get("mastering_preset", "broadcast"))
+            bed.unlink(missing_ok=True)
+            log(f"The original music and effects play under the dub; {shouts} shout(s) keep the original voice")
+        else:
+            mastering = mix_audio(working_soundtrack, voice, mixed, duration, audio_mode, background_stem,
+                                  options.get("mastering_preset", "broadcast"))
 
         output, preview = folder / "dubbed-english.mkv", folder / "preview.mp4"
         try:
@@ -1883,7 +1908,7 @@ def build_adaptive_background(film_mix: Path, background: Path, cues: list[dict]
     return replaced
 
 
-SEED_COMMON = ["working-soundtrack-48k.flac", "cinema-dialogue.flac", "cinema-background.flac",
+SEED_COMMON = ["working-soundtrack-48k.flac", "music-and-effects.flac", "cinema-dialogue.flac", "cinema-background.flac",
                "cinema-background-adaptive.flac", "cinema-background-separated.flac", "recovery-vocals.flac", "roformer-vocals.flac",
                "dialogue-primary-24k.flac", "dialogue-recovery-24k.flac", "dialogue-roformer-24k.flac", "dialogue-adaptive-24k.flac",
                "asr-dialogue-map.json", "asr-dialogue-map-primary.json", "media-fingerprint.json", "language-id.json",
@@ -2083,8 +2108,43 @@ def match_acoustics(cues: list[dict], fitted_dir: Path, output_dir: Path,
         }
 
 
+def keep_original_shouts(film: Path, background: Path, cues: list[dict], output: Path,
+                         padding: float = .035, fade_seconds: float = .025) -> int:
+    """Write ``background`` with the untouched film sound wherever a line is only a shout or a hesitation.
+
+    The span stops at the lines around it, so none of their original words come through.
+    Returns how many were kept.
+    """
+    import numpy as np
+    import soundfile as sf
+    bed, rate = sf.read(background, dtype="float32", always_2d=True)
+    voiced = [(float(cue["start"]), float(cue["end"])) for cue in cues if not cue.get("nonverbal_filler")]
+    fade, kept = round(fade_seconds * rate), 0
+    with sf.SoundFile(film) as original:
+        if original.samplerate != rate or original.channels != bed.shape[1]:
+            raise RuntimeError("The separated background does not have the soundtrack's format")
+        for cue in cues:
+            if not cue.get("nonverbal_filler"):
+                continue
+            begins, ends = float(cue["start"]), float(cue["end"])
+            start = max([0.0, begins - padding, *(b for a, b in voiced if a < begins)])
+            end = min([ends + padding, *(a for a, b in voiced if a >= begins)])
+            first, last = round(start * rate), min(len(bed), original.frames, round(end * rate))
+            if last - first < 2 * fade:
+                continue
+            original.seek(first)
+            sound = original.read(last - first, dtype="float32", always_2d=True)
+            share = np.ones((len(sound), 1), dtype=np.float32)
+            share[:fade, 0] = np.linspace(0, 1, fade)
+            share[-fade:, 0] = np.linspace(1, 0, fade)
+            bed[first:last] = bed[first:last] * (1 - share) + sound * share
+            kept += 1
+    sf.write(output, bed, rate, subtype="PCM_24")
+    return kept
+
+
 def mix_audio(source: Path, voice: Path, output: Path, duration: float, mode: str,
-              background: Path | None = None, mastering_preset: str = "cinema") -> dict:
+              background: Path | None = None, mastering_preset: str = "broadcast") -> dict:
     premaster = output.with_name(output.stem + "-premaster.flac")
     if mode == "replace":
         run("ffmpeg", "-y", "-v", "error", "-i", str(voice), "-t", f"{duration:.3f}",
@@ -2113,8 +2173,9 @@ def mix_audio(source: Path, voice: Path, output: Path, duration: float, mode: st
         else:
             voice_gain = 1.05 * 10 ** (settings.dub_voice_gain_db / 20)
             graph = (
-                "[0:a]aresample=48000[bed];"
-                f"[1:a]aresample=48000,volume={voice_gain:.4f},asplit=2[voice][key];"
+                # Padded, because the compressor drops the last moments of what it is given; -t cuts to length.
+                "[0:a]aresample=48000,apad=pad_dur=2[bed];"
+                f"[1:a]aresample=48000,volume={voice_gain:.4f},apad=pad_dur=2,asplit=2[voice][key];"
                 f"[bed][key]sidechaincompress=threshold=0.02:ratio={settings.dub_duck_ratio:g}:attack=12:release=220[ducked];"
                 "[ducked][voice]amix=inputs=2:duration=longest:dropout_transition=0,alimiter=limit=0.95:level=0[mix]"
             )
@@ -2153,15 +2214,15 @@ def loudnorm_measure(path: Path, target: float, lra: float) -> dict:
                             capture_output=True, text=True)
     text = result.stderr
     start = text.rfind("{"); end = text.rfind("}")
-    values = json.loads(text[start:end + 1]) if start >= 0 and end > start else {}
+    if start < 0 or end < start:
+        raise RuntimeError("The loudness of the finished dub could not be measured: " + text[-300:])
+    values = json.loads(text[start:end + 1])
     return {key: values.get(key, "0") for key in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")}
 
 
 def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> dict:
-    """Apply an explicit delivery preset rather than merely reporting loudness."""
-    if not settings.dub_measure_loudness:
-        premaster.replace(output)                # each line already matches the original's level
-        return {"preset": "not measured", "target": None}
+    """Measure the finished mix and apply the one gain that brings it to the preset's loudness."""
+    import numpy as np
     if preset == "preserve":
         shutil.copyfile(premaster, output)
         premaster.unlink(missing_ok=True)
@@ -2176,6 +2237,8 @@ def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> 
             # peaks were limited by ~3 dB while the quieter bed passed untouched (dialogue/bed
             # ratio 17.6 -> 14.2 dB). The programme may land below target; that is reported.
             measured = loudnorm_measure(premaster, target, lra)
+            if not np.isfinite(float(measured["input_i"])):
+                raise RuntimeError("The finished dub is silent, so its loudness cannot be set")
             wanted = target - float(measured["input_i"])
             peak_room = -1.0 - float(measured["input_tp"]) + settings.dub_master_limiter_allowance_db
             gain = min(wanted, peak_room)
@@ -2206,7 +2269,8 @@ def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> 
                   "program_gain_db": round(gain, 3), "true_peak_target_dbtp": -2.0}
     run("ffmpeg", "-y", "-v", "error", "-i", str(premaster), "-af", audio_filter,
         "-ar", "48000", "-c:a", "flac", "-sample_fmt", "s32", str(output))
-    # The premaster is kept: the eval harness measures what mastering did to dialogue vs bed.
+    if not settings.dub_extra_exports:
+        premaster.unlink(missing_ok=True)        # otherwise kept: the eval harness compares the two
     return result
 
 

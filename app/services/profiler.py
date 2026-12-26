@@ -37,7 +37,7 @@ RECORDED_SETTINGS = (
     "dub_voice_reference_seconds", "dub_voice_half_precision", "dub_voice_retry", "dub_check_words", "dub_check_voices",
     "dub_second_engine", "dub_measure_pitch", "dub_match_tone", "dub_measure_loudness", "dub_extra_exports",
     "dub_gpu_stage_cooldown_seconds", "translation_temperature",
-    "dub_separation", "dub_visual_speakers", "dub_diarization_device", "dub_diarization_batch_size",
+    "dub_separation", "dub_background", "dub_visual_speakers", "dub_diarization_device", "dub_diarization_batch_size",
     "dub_llama_gpu_layers", "translation_per_line", "dub_measure_all_takes",
     "dub_select_by_measured_duration", "dub_lengthen_short_takes", "dub_gpu_line_cooldown_seconds",
 )

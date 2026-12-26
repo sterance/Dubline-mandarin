@@ -473,7 +473,7 @@ def normalized_options(values: dict) -> dict:
         "emotion_mode": values.get("emotion_mode") if values.get("emotion_mode") in {"auto", "source", "text", "neutral"} else "auto",
         "source_language": str(values.get("source_language", "auto")),
         "target_language": validated_target(values.get("target_language", "Chinese")),
-        "mastering_preset": values.get("mastering_preset") if values.get("mastering_preset") in {"cinema", "broadcast", "web", "preserve"} else "cinema",
+        "mastering_preset": values.get("mastering_preset") if values.get("mastering_preset") in {"cinema", "broadcast", "web", "preserve"} else "broadcast",
         "whisper_model": str(values.get("whisper_model", settings.whisper_model)),
         "audio_stream_index": (int(values["audio_stream_index"])
                                if values.get("audio_stream_index") not in (None, "") else None),
