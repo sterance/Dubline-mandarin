@@ -182,7 +182,7 @@ class Settings(BaseSettings):
 
     # --- speed switches -------------------------------------------------------
     # Each trades quality or checking for time and can be changed on its own. The defaults are
-    # the careful behaviour; .env.turbo turns every one of them to its fastest value.
+    # the careful behaviour (.env.full); .env.turbo turns every one of them to its fastest value.
     dub_detect_language: bool = True          # off: trust the chosen source language, or English
     dub_align_subtitles: bool = True          # off: lines keep the subtitle file's own times
     dub_early_translation: bool = False       # translate while speakers are being identified

@@ -27,6 +27,18 @@ def shortcuts(monkeypatch, request):
     return request.param
 
 
+def test_full_quality_takes_no_shortcuts():
+    def switches(name):
+        lines = (BASE_DIR / f".env.{name}").read_text(encoding="utf-8").splitlines()
+        return dict(line.lower().split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
+    full, turbo = switches("full"), switches("turbo")
+    assert set(full) <= set(Settings.model_fields)
+    chosen, careful = Settings(_env_file=None, **full), Settings.model_fields
+    same = {"dub_delivery_dir", "dub_visual_speakers", "musetalk_enabled", "dub_separation", "dub_llama_gpu_layers", "dub_diarization_device"}
+    for name in set(turbo) - same:
+        assert getattr(chosen, name) == careful[name].default, name
+
+
 def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortcuts):
     film = tmp_path / "Invented film.mkv"
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=160x120:r=10:d=14", "-f", "lavfi", "-i",
