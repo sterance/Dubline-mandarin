@@ -59,8 +59,8 @@ def diarize(audio: Path, folder: Path, progress: Callable[[float], None], checkp
 def assign_diarized_speakers(cues: list[dict], result: dict) -> None:
     exclusive = result.get("exclusive_diarization") or result.get("diarization") or []
     regular = result.get("diarization") or exclusive
-    # Keep IDs stable across selected sections by numbering every full-context
-    # cluster at its first occurrence, not merely those present in this cue list.
+    # Number every cluster at its first occurrence in the video, not merely those
+    # present in this cue list.
     label_order: dict[str, int] = {}
     for turn in sorted(exclusive, key=lambda item: (float(item["start"]), float(item["end"]))):
         label = str(turn["speaker"])

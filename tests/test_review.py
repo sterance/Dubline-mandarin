@@ -101,9 +101,6 @@ def test_a_second_dub_never_overwrites_the_first(tmp_path):
     for expected in ("Film.chinese.dub.mkv", "Film.chinese.dub (2).mkv"):
         dub = tmp_path / "dub.mkv"; dub.write_bytes(b"x")
         assert saving.save_pending(job, dub).name == expected and not dub.exists()
-    job["options"].update(range_start=60, range_end=150)
-    dub.write_bytes(b"x")
-    assert saving.save_pending(job, dub).name == "Film.1m00s-2m30s.chinese.dub.mkv"
 
 
 @needs_mkvtoolnix
@@ -177,12 +174,10 @@ def test_nothing_is_deleted_when_a_file_changed_before_the_confirmation(shelf):
 
 
 def test_what_cannot_be_approved_says_why_and_touches_nothing(shelf):
-    original, _ = shelf.make(range_start=1.0)
-    reply, state = shelf.step("approve")
-    assert reply.status_code == 409 and "section" in reply.json()["detail"] and state["state"] == "pending"
-    shelf.store.update("one", options={})
+    original, _ = shelf.make()
     (shelf.films / "Invented [film].with-dub.mkv").write_bytes(b"mine")
-    assert "already exists" in shelf.step("approve")[0].json()["detail"]
+    reply, state = shelf.step("approve")
+    assert reply.status_code == 409 and "already exists" in reply.json()["detail"] and state["state"] == "pending"
     original.write_bytes(b"edited")
     assert "changed" in shelf.step("approve")[0].json()["detail"]
     assert names(shelf.films) == ["Invented [film].mkv", "Invented [film].with-dub.mkv"] and not names(shelf.bin)

@@ -50,11 +50,7 @@ Drop in any video file (with optional sidecar subtitles), select your workflow p
   words in the subtitle file. The buttons open a file window, so use a browser on the PC that runs Dubline.
 - For several videos at once, each subtitle file's name must start with its video's name (`Film.mkv`, `Film.en.srt`).
 
-### 2. Time-Range Selection (Diagnostic / Scene Dubbing)
-- **Full Film:** Leave start/end empty to process the complete runtime.
-- **Time Slice:** Specify a custom timecode window (e.g. `20:20` to `22:00`). Dubline automatically trims and shifts subtitles and audio while maintaining full-film context for speaker identity clustering.
-
-### 3. Review
+### 2. Review
 Every finished dub goes to the output folder and is **pending**. It has the dub as its only audio track; a Chinese dub has four
 subtitle tracks (hanzi + pinyin + English, hanzi + pinyin, hanzi, pinyin). Watch it on the project's page, then:
 - **Approve:** MKVToolNix adds the dub, your subtitle file and the generated subtitles to a copy of the original, without re-encoding.
@@ -64,7 +60,7 @@ subtitle tracks (hanzi + pinyin + English, hanzi + pinyin, hanzi, pinyin). Watch
 
 `.\setup.ps1 -OnlyMkvToolNix` fetches just the portable MKVToolNix into `vendor\mkvtoolnix`.
 
-### 4. Audio Mastering Targets
+### 3. Audio Mastering Targets
 Select the target loudness standard for the delivered English audio track:
 - **Cinema (−27 LUFS / −2 dBTP):** Dialogue-gated theatrical dynamic range standard.
 - **EBU R128 / Broadcast (−23 LUFS / −1 dBTP):** Standard television broadcast delivery.
@@ -75,7 +71,7 @@ Select the target loudness standard for the delivered English audio track:
 
 ## Pipeline Architecture
 
-1. **Preflight & Ingest:** Probes containers, streams, chapters, timebases, and audio layouts. Automatically trims and synchronizes sidecar subtitles or extracts internal tracks.
+1. **Preflight & Ingest:** Probes containers, streams, chapters, timebases, and audio layouts. Automatically synchronizes sidecar subtitles or extracts internal tracks.
 2. **Dialogue & M&E Separation:** Runs Bandit v2 to extract clean speech and cinema-grade Music & Effects (M&E) stems. Employs cue-level contamination gates to recover masked lines via RoFormer.
 3. **Dialogue Mapping & Forced Alignment:** Uses Qwen3-ASR and Qwen3 Forced Aligner on CUDA for word-level timestamps, falling back to Whisper Large-v3-Turbo for boundary validation.
 4. **Audiovisual Diarization:** Tracks speaking faces across scenes, building a persistent character voice-bank gated by strict confidence thresholds (≥ 0.62).
@@ -192,7 +188,7 @@ step that fails. Open your browser at **`http://127.0.0.1:8000`**.
 ```bash
 # from any machine that can reach the server
 python scripts/dubline_send.py --server http://isengard:8000 film.mkv film.srt --out ./dubs
-python scripts/dubline_send.py --server http://isengard:8000 film.mkv --start 20:20 --end 22:00 --preset web
+python scripts/dubline_send.py --server http://isengard:8000 film.mkv --preset web
 python scripts/dubline_send.py --server http://isengard:8000 --remote-path /mnt/media/film.mkv --subtitles /mnt/media/film.srt   # file already on the server
 python scripts/dubline_send.py --server http://isengard:8000 --status                            # health + job list
 python scripts/dubline_send.py --server http://isengard:8000 --job <id> --wait --exports srt,mix   # reattach later

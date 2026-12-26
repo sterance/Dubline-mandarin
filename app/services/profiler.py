@@ -225,7 +225,7 @@ class Profiler:
                 "media_seconds": (job.get("media") or {}).get("duration"),
                 "lines": job.get("cue_count"),
                 "options": {name: options.get(name) for name in
-                            ("target_language", "engine", "audio_mode", "range_start", "range_end")},
+                            ("target_language", "engine", "audio_mode")},
                 "settings": {name: getattr(settings, name) for name in RECORDED_SETTINGS if hasattr(settings, name)},
                 "computer": {"processors": os.cpu_count()},
                 "sessions": [*self.previous, self.session(status)]}

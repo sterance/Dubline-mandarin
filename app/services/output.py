@@ -94,26 +94,12 @@ def _copy(source: Path, target: Path) -> Path:
     return target
 
 
-def _section_label(options: dict) -> str:
-    """Dubs of different sections of one film must not overwrite each other."""
-    start, end = options.get("range_start"), options.get("range_end")
-    if not start and end is None:
-        return ""
-
-    def clock(seconds: float | None) -> str:
-        if seconds is None:
-            return "end"
-        minutes, rest = divmod(round(seconds), 60)
-        return f"{minutes // 60}h{minutes % 60:02d}m{rest:02d}s" if minutes >= 60 else f"{minutes}m{rest:02d}s"
-    return f".{clock(start or 0)}-{clock(end)}"
-
-
 def save_pending(job: dict, output: Path) -> Path:
     """Move a finished dub into the output folder, never over another file there."""
     options = job.get("options", {})
     folder = Path(options.get("output_dir") or output_folder()) / (options.get("delivery_dir") or "")
     folder.mkdir(parents=True, exist_ok=True)
-    stem = f"{Path(job['filename']).stem}{_section_label(options)}.{str(options.get('target_language', 'Chinese')).lower()}.dub"
+    stem = f"{Path(job['filename']).stem}.{str(options.get('target_language', 'Chinese')).lower()}.dub"
     target, number = folder / f"{stem}.mkv", 2
     while target.exists():
         target, number = folder / f"{stem} ({number}).mkv", number + 1

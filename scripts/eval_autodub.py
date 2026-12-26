@@ -11,7 +11,7 @@ original's captions, or a reference transcript you supply).  The harness also
 records Dubline's own QC figures so runs can be compared over time.
 
     python scripts/eval_autodub.py --server http://isengard:8000 \\
-        https://www.youtube.com/watch?v=ZLxazlP7Ppo --dub-language es --start 0:00 --end 1:30
+        https://www.youtube.com/watch?v=ZLxazlP7Ppo --dub-language es
 
     python scripts/eval_autodub.py --server http://isengard:8000 --list eval/videos.txt --dub-language fr
 
@@ -34,7 +34,7 @@ from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dubline_send import Client, choose_tracks, parse_time, upload, wait  # noqa: E402
+from dubline_send import Client, choose_tracks, upload, wait  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 MAX_HEIGHT = int(os.environ.get("EVAL_MAX_HEIGHT", "1080"))  # best H.264 up to this height
@@ -136,7 +136,7 @@ def pick_formats(info: dict, dub_language: str) -> tuple[str, str, str, str]:
     return video_id, best(dubs), best(originals) if originals else "", str(original_lang)
 
 
-def caption_text(info: dict, language: str, start: float, end: float) -> tuple[str, str]:
+def caption_text(info: dict, language: str) -> tuple[str, str]:
     """Return (text, source) from manual captions when present, else auto-captions."""
     for source, table in (("captions", info.get("subtitles") or {}), ("auto-captions", info.get("automatic_captions") or {})):
         tracks = table.get(language) or table.get(language.split("-")[0]) or []
@@ -146,9 +146,6 @@ def caption_text(info: dict, language: str, start: float, end: float) -> tuple[s
         data = json.loads(urllib.request.urlopen(track["url"], timeout=60).read())
         words = []
         for event in data.get("events", []):
-            t0 = event.get("tStartMs", 0) / 1000
-            if t0 < start or t0 >= end:
-                continue
             for seg in event.get("segs") or []:
                 piece = seg.get("utf8", "")
                 if piece.strip():
@@ -179,9 +176,8 @@ def evaluate(url: str, args, client: Client) -> dict:
     print(f"\n=== {title}")
     stage = EVAL_DIR / "sources"; stage.mkdir(parents=True, exist_ok=True)
     dubbed, original_audio, original_lang = fetch(url, info, args.dub_language, stage)
-    start = parse_time(args.start) or 0.0
-    end = parse_time(args.end) or float(info.get("duration") or 0)
-    reference, reference_source = caption_text(info, original_lang, start, end)
+    seconds = float(info.get("duration") or 0)
+    reference, reference_source = caption_text(info, original_lang)
     if args.reference:
         reference, reference_source = Path(args.reference).read_text(encoding="utf-8"), "supplied"
     if not reference:
@@ -190,7 +186,7 @@ def evaluate(url: str, args, client: Client) -> dict:
     options = {"source_language": LANGUAGE_NAMES.get(args.dub_language, "auto"), "target_language": args.target_language,
                "subtitle_mode": "speech", "audio_mode": "separate", "engine": "indextts", "emotion_mode": "auto",
                "workflow_mode": "automatic", "mastering_preset": args.preset,
-               "range_start": start, "range_end": end if args.end else None, "voice_rights_confirmed": True,
+               "voice_rights_confirmed": True,
                "glossary": {}}
     if args.remote_prefix:
         remote = f"{args.remote_prefix.rstrip('/')}/{dubbed.name}"
@@ -203,7 +199,7 @@ def evaluate(url: str, args, client: Client) -> dict:
         job = client.json("POST", f"/api/jobs/{job['id']}/finalize")
     if job["status"] == "awaiting_selection":
         job = choose_tracks(client, job, argparse.Namespace(audio_stream=None, subtitle_stream=None, subtitle_mode="speech"))
-    print(f"  job {job['id']} submitted ({args.dub_language} dub, {start:.0f}-{end:.0f}s)")
+    print(f"  job {job['id']} submitted ({args.dub_language} dub, {seconds:.0f}s)")
     started = time.time()
     job = wait(client, job["id"], args.poll)
     elapsed = time.time() - started
@@ -223,8 +219,8 @@ def evaluate(url: str, args, client: Client) -> dict:
     result = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"), "video_id": info["id"], "title": title, "url": url,
         "models": models, "target_language": args.target_language,
-        "dub_language": args.dub_language, "range": [start, end], "job_id": job["id"], "status": job["status"],
-        "server": client.server, "elapsed_seconds": round(elapsed), "realtime_factor": round(elapsed / max(1, end - start), 2),
+        "dub_language": args.dub_language, "job_id": job["id"], "status": job["status"],
+        "server": client.server, "elapsed_seconds": round(elapsed), "realtime_factor": round(elapsed / max(1, seconds), 2),
         "detected_language": detected.get("language"), "detected_confidence": detected.get("confidence"),
         "reference_source": reference_source, "reference_words": len(normalize(reference)),
         "hypothesis_words": len(normalize(hypothesis)), "cue_count": len(cues),
@@ -290,7 +286,6 @@ def main() -> None:
     ap.add_argument("--server", default="http://127.0.0.1:8000")
     ap.add_argument("--dub-language", default="es", help="auto-dub track to feed Dubline (es, fr, de, it, pt, ja, ...)")
     ap.add_argument("--target-language", default="English", help="Dubline output language (text metrics assume English)")
-    ap.add_argument("--start", default=None); ap.add_argument("--end", default=None)
     ap.add_argument("--preset", default="web", choices=["cinema", "broadcast", "web", "preserve"])
     ap.add_argument("--reference", help="reference English transcript file (overrides YouTube captions)")
     ap.add_argument("--remote-prefix", help="server-side directory reachable via rsync (skips HTTP upload)")

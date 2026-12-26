@@ -214,27 +214,3 @@ def test_ellipsis_carries_a_sentence_on_only_before_lower_case():
     assert [m["source"] for m in joined] == ["There will be a vote to decide who pays for the fence."]
     assert len(merge_into_utterances([cue(0, "I thought..."), cue(1.2, "Never mind.")])) == 2
     assert all(is_nonverbal_filler(t) for t in ("D'oh!", "Aah! Oh!", "Whoo-hoo!")) and not is_nonverbal_filler("Oh no, the fence!")
-
-
-@pytest.mark.parametrize("container", ["mkv", "mp4"])
-@pytest.mark.parametrize("gop,start", [(48, 27.3), (250, 27.3), (250, 20.0), (250, 5.0)])
-def test_selected_section_start_matches_its_audio(tmp_path, gop, start, container):
-    from app.services.pipeline import keyframe_at_or_before
-    rate = 48_000
-    beeps = np.zeros(40 * rate, dtype="float32")
-    for t in range(40): beeps[t * rate:t * rate + 2400] = 0.5 * np.sin(2 * np.pi * (400 + 20 * t) * np.arange(2400) / rate)
-    sf.write(tmp_path / "a.wav", beeps, rate)
-    source, section, audio = tmp_path / f"s.{container}", tmp_path / "x.mkv", tmp_path / "x.wav"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24000/1001:d=40", "-i", str(tmp_path / "a.wav"),
-                    "-c:v", "libx264", "-bf", "3", "-g", str(gop), "-sc_threshold", "0", "-c:a", "aac", str(source)], check=True)
-    real = keyframe_at_or_before(source, start)
-    assert start - gop / 23.9 <= real <= start
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{real + .15:.3f}", "-i", str(source), "-t", "10", "-map", "0", "-c", "copy",
-                    "-avoid_negative_ts", "make_zero", str(section)], check=True)
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(section), "-vn", "-af", "aresample=async=1:first_pts=0", "-ar", str(rate), "-ac", "1", str(audio)], check=True)
-    heard, _ = sf.read(audio)
-    loud = np.flatnonzero(np.abs(heard) > .1)
-    onset = loud[np.r_[True, np.diff(loud) > 5000]][1]
-    pitch = np.fft.rfftfreq(24_000, 1 / rate)[np.argmax(np.abs(np.fft.rfft(heard[onset:onset + 2300], 24_000)))]
-    beep = round((pitch - 400) / 20)
-    assert onset / rate == pytest.approx(beep - real, abs=.13)

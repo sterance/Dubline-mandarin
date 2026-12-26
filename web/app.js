@@ -1,5 +1,5 @@
 const $ = (selector) => document.querySelector(selector);
-const state = { videos: [], subtitles: [], canBrowse: false, playing: null, jobs: [], activeId: null, activeJob: null, polling: null, mediaDuration: null, cuePage: 1 };
+const state = { videos: [], subtitles: [], canBrowse: false, playing: null, jobs: [], activeId: null, activeJob: null, polling: null, cuePage: 1 };
 
 document.addEventListener('DOMContentLoaded', () => {
   bindUI(); loadSystem(); loadOutput(); loadJobs();
@@ -11,9 +11,6 @@ function bindUI() {
   $('#chooseSubtitles').onclick = chooseSubtitles;
   $('#startDub').onclick = startDub;
   $('#changeFolder').onclick = changeFolder;
-  $('#fullRange').onclick = () => { $('#rangeStart').value = ''; $('#rangeEnd').value = ''; updateRangeCopy(); };
-  $('#rangeStart').oninput = updateRangeCopy;
-  $('#rangeEnd').oninput = updateRangeCopy;
   $('#newJob').onclick = showCreate;
   $('#backButton').onclick = showCreate;
   $('#mobileJobs').onclick = () => $('#rail').classList.toggle('open');
@@ -59,9 +56,9 @@ function showSelection() {
   $('#selection').innerHTML = videos.map((video, index) => { const subtitles = subtitlesFor(video); return `<div class="selection"><div class="file-icon">▶</div><div><strong>${escapeHtml(video.name)}</strong><span>${formatBytes(video.size)}</span><span class="${subtitles ? '' : 'missing'}">${subtitles ? escapeHtml(subtitles.name) : (state.subtitles.length ? 'No single subtitle file matches this video by name' : 'Subtitles still needed')}</span></div><button data-index="${index}" aria-label="Remove ${escapeHtml(video.name)}">×</button></div>`; }).join('');
   $('#selection').querySelectorAll('button').forEach(button => button.onclick = () => {
     state.videos.splice(Number(button.dataset.index), 1);
-    if (!state.videos.length) { state.subtitles = []; state.mediaDuration = null; }
+    if (!state.videos.length) state.subtitles = [];
     $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = '';
-    showSelection(); updateRangeCopy();
+    showSelection();
     if (state.videos.length) probePicked().catch(error => toast(error.message));
   });
   $('#chooseSubtitles').disabled = !videos.length;
@@ -74,18 +71,8 @@ function options() {
   return { source_language: 'auto', target_language: $('#targetLanguage').value || 'Chinese', subtitle_mode: 'sidecar',
     audio_mode: 'separate', engine: 'indextts', emotion_mode: 'auto',
     mastering_preset: 'cinema',
-    range_start: parseClock($('#rangeStart').value), range_end: parseClock($('#rangeEnd').value),
     audio_stream_index: $('#audioTrack').value === '' ? null : Number($('#audioTrack').value), glossary,
     allow_same_language: $('#allowSameLanguage').checked };
-}
-
-function validateRange() {
-  const start = parseClock($('#rangeStart').value), end = parseClock($('#rangeEnd').value);
-  if ($('#rangeStart').value.trim() && start === null) throw new Error('Enter the start as MM:SS or HH:MM:SS.');
-  if ($('#rangeEnd').value.trim() && end === null) throw new Error('Enter the end as MM:SS or HH:MM:SS.');
-  if (start !== null && end !== null && end <= start) throw new Error('The section end must be after its start.');
-  if (state.mediaDuration && start !== null && start >= state.mediaDuration) throw new Error('The section starts after the film ends.');
-  if (state.mediaDuration && end !== null && end > state.mediaDuration + .25) throw new Error('The section end is beyond the film length.');
 }
 
 async function pick(kind, beside) {
@@ -113,7 +100,6 @@ async function chooseSubtitles() {
 async function startDub() {
   const button = $('#startDub'); button.disabled = true;
   try {
-    validateRange();
     let job; const count = state.videos.length;
     while (state.videos.length) {
       const video = state.videos[0], subtitles = subtitlesFor(video), jobOptions = options();
@@ -124,7 +110,7 @@ async function startDub() {
       if (state.videos.length > 1) state.subtitles = state.subtitles.filter(file => file !== subtitles); else state.subtitles = [];
       state.videos.shift();
     }
-    state.mediaDuration = null; $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = ''; updateRangeCopy();
+    $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = '';
     state.activeId = job.id; showJob(job); await loadJobs(); toast(`${count} video${count === 1 ? '' : 's'} queued.`);
   } catch (error) { toast(error.message); }
   showSelection();
@@ -154,23 +140,11 @@ async function changeFolder(event) {
 async function probePicked() {
   const {path} = state.videos[0];
   const info = await api('/api/media/probe', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({path})});
-  state.mediaDuration = Number(info.duration);
   const tracks = info.audio_streams || [], select = $('#audioTrack');
   select.innerHTML = tracks.map(track => `<option value="${track.index}">${escapeHtml(`${track.ordinal + 1}. ${track.title} · ${track.language} · ${track.channels}ch ${track.codec}`)}</option>`).join('');
   $('#audioTrackRow').classList.toggle('hidden', tracks.length < 2);
   const preferred = tracks.find(track => track.default && !/commentary|description/i.test(track.title)) || tracks[0];
   if (preferred) select.value = String(preferred.index);
-  updateRangeCopy(); return info;
-}
-
-function updateRangeCopy() {
-  const start = parseClock($('#rangeStart').value), end = parseClock($('#rangeEnd').value);
-  if (start !== null || end !== null) {
-    const finish = end !== null ? formatCueTime(end) : (state.mediaDuration ? formatCueTime(state.mediaDuration) : 'end');
-    $('#sourceDuration').textContent = `Only ${formatCueTime(start || 0)} to ${finish} will be dubbed; character registration still scans the whole film.`;
-  } else {
-    $('#sourceDuration').textContent = state.mediaDuration ? `${formatCueTime(state.mediaDuration)} detected · complete film selected.` : 'Leave both times blank to dub the complete film.';
-  }
 }
 
 async function loadJobs() {
@@ -251,10 +225,8 @@ function renderReview(job, complete) {
   if (!complete) return stopPlayer();
   if (watching) startPlayer(job); else stopPlayer();
   $('#player').classList.toggle('hidden', !watching); $('#captionPicker').classList.toggle('hidden', !watching);
-  const section = Boolean(job.options?.range_start) || job.options?.range_end != null;
   const [label, title, note] = {
-    pending: ['PENDING', 'Watch the dub', section ? 'Only a section was dubbed, so it cannot be added to the full original. The file stays in the output folder until you reject it.'
-      : 'Approving copies this dub and its subtitles onto your original video, without re-encoding. You confirm once more before anything is deleted.'],
+    pending: ['PENDING', 'Watch the dub', 'Approving copies this dub and its subtitles onto your original video, without re-encoding. You confirm once more before anything is deleted.'],
     merging: ['ADDING TO THE ORIGINAL', 'Making and checking the new file', 'Your original is not touched while this runs.'],
     merged: ['ONE LAST STEP', 'The new file passed every check', deletionNote(review)],
     added: ['DONE', 'The dub is part of your original video', ''],
@@ -271,7 +243,7 @@ function renderReview(job, complete) {
     ...(watching ? (job.qc?.failures || []).map(item => `File check: ${item}`) : [])].filter(Boolean);
   $('#reviewError').classList.toggle('hidden', !problems.length); $('#reviewError').textContent = problems.join('\n');
   $('#savedTo').textContent = job.delivered_to && state_ !== 'rejected' && state_ !== 'merged' ? `Saved in ${job.delivered_to}` : '';
-  for (const [button, shown] of [['approve', state_ === 'pending' && !section], ['reject', state_ === 'pending'], ['confirm', state_ === 'merged'], ['undo', state_ === 'merged']])
+  for (const [button, shown] of [['approve', state_ === 'pending'], ['reject', state_ === 'pending'], ['confirm', state_ === 'merged'], ['undo', state_ === 'merged']])
     $(`#${button}Button`).classList.toggle('hidden', !shown);
   $('#confirmButton').textContent = review.original_permanent ? 'Permanently delete the old original' : 'Delete the old original and finish';
   for (const kind of ['srt','csv','mix','dialogue']) $(`#${kind}Export`).href = `/api/jobs/${job.id}/export/${kind}`;
@@ -344,7 +316,6 @@ function labelStatus(job) {
 function formatBytes(bytes=0) { if (!bytes) return '0 B'; const units=['B','KB','MB','GB','TB'], i=Math.min(units.length-1,Math.floor(Math.log(bytes)/Math.log(1024))); return `${(bytes/1024**i).toFixed(i?1:0)} ${units[i]}`; }
 function formatTime(seconds=0) { const h=Math.floor(seconds/3600), m=Math.floor(seconds%3600/60), s=Math.floor(seconds%60); return h ? `${h}h ${m}m` : `${m}:${String(s).padStart(2,'0')}`; }
 function formatCueTime(seconds=0) { const h=Math.floor(seconds/3600), m=Math.floor(seconds%3600/60), s=Math.floor(seconds%60); return h ? `${h}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}` : `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`; }
-function parseClock(value='') { const text=String(value).trim(); if(!text)return null; const parts=text.split(':'); if(parts.length>3||parts.some(x=>!/^\d+(?:\.\d+)?$/.test(x)))return null; let seconds=0; for(const part of parts)seconds=seconds*60+Number(part); return Number.isFinite(seconds)&&seconds>=0?seconds:null; }
 function relativeTime(ts) { const delta=Math.max(0,Date.now()/1000-ts); if(delta<60)return 'now'; if(delta<3600)return `${Math.floor(delta/60)}m ago`; if(delta<86400)return `${Math.floor(delta/3600)}h ago`; return `${Math.floor(delta/86400)}d ago`; }
 function initials(text='Voice') { return text.split(/\s+/).map(x=>x[0]).join('').slice(0,2).toUpperCase(); }
 function escapeHtml(value='') { return String(value).replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char])); }

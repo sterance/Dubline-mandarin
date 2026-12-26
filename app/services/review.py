@@ -276,9 +276,6 @@ class Reviewer:
     def approve(self, job_id: str) -> None:
         job = self._claim(job_id, "pending")
         original, pending = Path(job["input_path"]), Path(job.get("output_path") or "")
-        options = job.get("options", {})
-        if options.get("range_start") or options.get("range_end") is not None:
-            raise CannotMerge("Only a section of this video was dubbed, so it cannot be added to the full original")
         if job.get("uploads"):
             raise CannotMerge("This video was sent from another computer, so its original is not here")
         if not pending.is_file():

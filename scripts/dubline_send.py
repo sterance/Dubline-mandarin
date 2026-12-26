@@ -5,7 +5,7 @@ Standard library only, so it runs on any machine with Python 3.9+:
 
     python scripts/dubline_send.py --server http://isengard:8000 film.mkv
     python scripts/dubline_send.py --server http://isengard:8000 film.mkv film.srt \\
-        --start 20:20 --end 22:00 --preset web --out ./dubs
+        --preset web --out ./dubs
 
 What it does:
   1. creates a job (optionally with sidecar subtitles),
@@ -78,18 +78,6 @@ class Client:
             while chunk := resp.read(1 << 20):
                 out.write(chunk)
         return target
-
-
-def parse_time(value: str | None) -> float | None:
-    if value in (None, ""):
-        return None
-    parts = value.strip().split(":")
-    if not all(p.replace(".", "", 1).isdigit() for p in parts):
-        raise SystemExit(f"Invalid time '{value}' (use seconds, MM:SS or HH:MM:SS)")
-    seconds = 0.0
-    for part in parts:
-        seconds = seconds * 60 + float(part)
-    return seconds
 
 
 def classify(path: Path) -> str:
@@ -218,8 +206,6 @@ def main() -> None:
     ap.add_argument("--server", default=os.getenv("DUBLINE_SERVER", "http://127.0.0.1:8000"))
     ap.add_argument("--job", help="existing job id (resume upload / wait / download)")
     ap.add_argument("--remote-path", help="path of a file already on the server (no upload)")
-    ap.add_argument("--start", help="dub only from this time (seconds, MM:SS or HH:MM:SS)")
-    ap.add_argument("--end", help="dub only up to this time")
     ap.add_argument("--source-language", default="auto")
     ap.add_argument("--target-language", default="English")
     ap.add_argument("--subtitle-mode", default="auto", choices=["auto", "embedded", "sidecar", "speech"])
@@ -261,8 +247,7 @@ def main() -> None:
         "subtitle_mode": args.subtitle_mode, "audio_mode": args.audio_mode, "engine": args.engine,
         "emotion_mode": args.emotion_mode, "source_language": args.source_language,
         "target_language": args.target_language,
-        "mastering_preset": args.preset, "range_start": parse_time(args.start),
-        "range_end": parse_time(args.end), "audio_stream_index": args.audio_stream,
+        "mastering_preset": args.preset, "audio_stream_index": args.audio_stream,
         "subtitle_stream_index": args.subtitle_stream, "voice_rights_confirmed": args.rights,
         "allow_same_language": args.allow_same_language, "delivery_dir": args.deliver_to,
         "glossary": json.loads(args.glossary.read_text(encoding="utf-8")) if args.glossary else {},

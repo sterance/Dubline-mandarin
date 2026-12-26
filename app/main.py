@@ -7,7 +7,6 @@ import subprocess
 import tempfile
 import uuid
 import copy
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -464,22 +463,6 @@ def normalized_options(values: dict) -> dict:
     subtitle_mode = values.get("subtitle_mode", "auto")
     audio_mode = values.get("audio_mode", "separate")
     engine = values.get("engine", settings.dub_engine)
-    def optional_seconds(name: str) -> float | None:
-        value = values.get(name)
-        if value in (None, ""):
-            return None
-        try:
-            seconds = float(value)
-        except (TypeError, ValueError):
-            raise HTTPException(400, f"{name.replace('_', ' ').title()} is not a valid time")
-        if seconds < 0:
-            raise HTTPException(400, f"{name.replace('_', ' ').title()} cannot be negative")
-        return round(seconds, 3)
-
-    range_start = optional_seconds("range_start")
-    range_end = optional_seconds("range_end")
-    if range_start is not None and range_end is not None and range_end <= range_start:
-        raise HTTPException(400, "The selected section end must be after its start")
     glossary_values = values.get("glossary") or {}
     if not isinstance(glossary_values, dict):
         raise HTTPException(400, "Glossary must be a term-to-pronunciation object")
@@ -492,8 +475,6 @@ def normalized_options(values: dict) -> dict:
         "target_language": validated_target(values.get("target_language", "Chinese")),
         "mastering_preset": values.get("mastering_preset") if values.get("mastering_preset") in {"cinema", "broadcast", "web", "preserve"} else "cinema",
         "whisper_model": str(values.get("whisper_model", settings.whisper_model)),
-        "range_start": range_start,
-        "range_end": range_end,
         "audio_stream_index": (int(values["audio_stream_index"])
                                if values.get("audio_stream_index") not in (None, "") else None),
         "subtitle_stream_index": (int(values["subtitle_stream_index"])

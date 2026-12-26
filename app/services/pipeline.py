@@ -18,7 +18,7 @@ from typing import Callable
 from app.config import settings
 from app.services import mandarin, output as saving, profiler, review, singing, subtitle_script, subtitle_sync
 from app.services.cinematic import recover_roformer, recover_vocals, separate_cinematic_audio
-from app.services.analysis_cache import media_fingerprint, restore_json_artifact, store_json_artifact
+from app.services.analysis_cache import media_fingerprint
 from app.services.gpu_safety import gpu_safety_summary, gpu_stage
 from app.services.languages import iso1, iso2, language as language_info, primary_engine
 from app.services.language_id import FORCE_LANGUAGE_CONFIDENCE, detect_language, same_language
@@ -32,7 +32,7 @@ from app.services.speakers import analyze_speakers, score_speaker_similarity
 from app.services.visual_speakers import build_face_registry, register_visual_speakers
 from app.services.lipsync import apply_selective_lipsync
 from app.services.subtitles import (
-    assign_subtitles_to_speech, audio_streams, matroska_streams, choose_audio, choose_embedded, extract_embedded, looks_english, media_duration, normalize_sidecar,
+    assign_subtitles_to_speech, audio_streams, choose_audio, choose_embedded, extract_embedded, looks_english, media_duration, normalize_sidecar,
     parse_srt, probe_media, subtitle_streams,
     write_srt,
 )
@@ -233,9 +233,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         )
     folder = Path(job["folder"])
     folder.mkdir(parents=True, exist_ok=True)
-    original_source = Path(job["input_path"])
-    source = original_source
-    options = job.get("options", {})
+    source = Path(job["input_path"])
+    options = dict(job.get("options", {}))
     accumulated_active = float(job.get("active_processing_seconds") or 0.0)
 
     def active_seconds() -> float:
@@ -268,63 +267,10 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         if 0 < preflight.get("gpu_free_mb", 0) < 6500:
             log(f"Only {preflight['gpu_free_mb']} MB GPU memory is free; close GPU-heavy applications if a model fails")
         update(2, "Inspecting media")
-        original_probe = probe_media(original_source)
-        source_duration = media_duration(original_probe)
-        if source_duration <= 0:
-            raise RuntimeError("The source has no readable duration")
-        range_start = float(options.get("range_start") or 0.0)
-        range_end = float(options.get("range_end") or source_duration)
-        if range_start >= source_duration:
-            raise RuntimeError("The selected section starts after the film ends")
-        range_end = min(range_end, source_duration)
-        if range_end <= range_start:
-            raise RuntimeError("The selected section end must be after its start")
-        # A stream-copied section can only begin on a video keyframe.  Use that real start
-        # everywhere (subtitles, speaker registry), or every line is off by the difference.
-        range_start = keyframe_at_or_before(original_source, range_start)
-        options = {**options, "range_start": range_start}
-        selected_range = range_start > .001 or range_end < source_duration - .001
-        if selected_range:
-            source = folder / "selected-source.mkv"
-            kept = matroska_streams(original_probe.get("streams", []))
-            # Track choices refer to the original file; dropping a stream renumbers the rest.
-            position = {int(stream["index"]): order for order, (stream, _) in enumerate(kept)}
-            options = {**options, **{key: position[int(options[key])] for key in ("audio_stream_index", "subtitle_stream_index")
-                                     if options.get(key) is not None and int(options[key]) in position}}
-            if source.is_file() and source.stat().st_size < 4096:
-                source.unlink()          # a header without content, left by an earlier failure
-            if not source.is_file():
-                update(2.5, f"Extracting selected section · {format_duration(range_start)} to {format_duration(range_end)}")
-                # Input-side seek: stream copy starts both streams at the keyframe at or before
-                # range_start. Output-side "-ss" dropped the first video GOP (video began at the
-                # next keyframe, 4.03 s late on a 30 fps source) while audio began at 0; the
-                # composite then rebased the picture to 0 and delivered it 4 s early.
-                # FFmpeg seeks 0.13 s early in MKV files with B-frames, which would land on the previous
-                # keyframe, seconds too soon. Asking 0.15 s late lands on the intended one everywhere.
-                # MP4 text subtitles are converted first, because a cut can only drop whole copied packets.
-                converted = [stream for stream, codec in kept if codec != "copy"]
-                text_tracks = folder / "converted-subtitles.mkv"
-                if converted:
-                    run("ffmpeg", "-y", "-v", "error", "-i", str(original_source),
-                        *(part for stream in converted for part in ("-map", f"0:{stream['index']}")), "-c:s", "srt", str(text_tracks))
-                seek = ("-ss", f"{range_start + .15:.3f}")
-                maps = [f"1:{converted.index(stream)}" if stream in converted else f"0:{stream['index']}" for stream, _ in kept]
-                run("ffmpeg", "-y", "-v", "error", *seek, "-i", str(original_source),
-                    *((*seek, "-i", str(text_tracks)) if converted else ()),
-                    "-t", f"{range_end - range_start:.3f}",
-                    *(part for item in maps for part in ("-map", item)), "-map_metadata", "0", "-map_chapters", "0", "-c", "copy",
-                    # A card already on screen at the cut has a negative time; drop it, do not shift the film.
-                    *(("-bsf:s", "noise=drop=lt(pts\\,0)") if any(s["codec_type"] == "subtitle" for s, _ in kept) else ()),
-                    "-avoid_negative_ts", "make_zero", str(source))
-                starts = probe_stream_starts(source)
-                if starts and max(starts) - min(starts) > 0.5:
-                    raise RuntimeError(f"Selected section streams do not start together: {starts}")
-            log(f"Selected {format_duration(range_start)} to {format_duration(range_end)}; "
-                "the delivered MKV will contain this section")
         probe = probe_media(source)
         duration = media_duration(probe)
         if duration <= 0:
-            raise RuntimeError("The selected source section has no readable duration")
+            raise RuntimeError("The video has no readable duration")
         video_stream = next((stream for stream in probe.get("streams", []) if stream.get("codec_type") == "video"), None)
         free_bytes = shutil.disk_usage(folder).free
         estimated_bytes = source.stat().st_size + int(duration / 60 * 55 * 1024 ** 2) + 2 * 1024 ** 3
@@ -339,9 +285,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         available_audio = audio_streams(probe)
         working_audio, audio_warnings = choose_audio(available_audio, options.get("audio_stream_index"))
         media = {
-            "duration": duration, "source_duration": source_duration,
-            "range_start": range_start, "range_end": range_end,
-            "selection": "section" if selected_range else "full film",
+            "duration": duration,
             "width": video_stream.get("width") if video_stream else None,
             "height": video_stream.get("height") if video_stream else None,
             "video_codec": video_stream.get("codec_name") if video_stream else None,
@@ -370,7 +314,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                                       "sample_jobs": len(historical_factors)})
         else:
             store.update(job_id, eta={"predicted_seconds": None, "sample_jobs": 0})
-        log(f"Media inspected: {format_duration(source_duration)} source, {format_duration(duration)} selected, "
+        log(f"Media inspected: {format_duration(duration)}, "
             f"{len(subs)} embedded subtitle track(s)")
         log(f"Working soundtrack: stream {working_audio['index']} · {working_audio['title']} · "
             f"{working_audio['language']} · {working_audio['channels']} channel(s)")
@@ -412,7 +356,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
 
         if settings.dub_preload_voice and voice_engine == "indextts" and not (folder / "generated").exists():
             prepare_voice_worker()
-        fingerprint = media_fingerprint(original_source, folder)
+        fingerprint = media_fingerprint(source, folder)
         store.update(job_id, media_fingerprint=fingerprint)
         # Reproducibility record: the seed and the sampling knobs that make a run repeatable.
         store.update(job_id, reproducibility={"seed": settings.dub_seed,
@@ -423,7 +367,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                                               "qwen_tts_clone_mode": settings.qwen_tts_clone_mode})
         update(3, "Registering recurring characters across the whole film")
         face_registry = build_face_registry(
-            original_source, folder, source_duration,
+            source, folder, duration,
             lambda value: update(3 + value * 1.5,
                 f"Scanning the whole film for recurring characters · {value * 100:.0f}%"), checkpoint,
             cache_key=fingerprint,
@@ -455,8 +399,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         working_soundtrack = folder / "working-soundtrack-48k.flac"
         if not working_soundtrack.is_file():
             # first_pts=0: keep the audio on the container clock (leading silence up to its
-            # first packet) so cue times, the mix and the picture share one origin even when a
-            # stream-copied selection starts its audio a frame or two after its video.
+            # first packet) so cue times, the mix and the picture share one origin even when the
+            # audio starts a frame or two after the video.
             run("ffmpeg", "-y", "-v", "error", "-i", str(source), "-map", f"0:{working_audio['index']}",
                 "-vn", "-af", "aresample=async=1:first_pts=0", "-ar", "48000", "-c:a", "flac", str(working_soundtrack))
         dialogue_source: Path = working_soundtrack
@@ -619,58 +563,20 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         speaker_reference_dir = folder / "speaker-references"
         if any("speaker_id" not in cue for cue in cues) or not list(speaker_reference_dir.glob("voice-*.wav")):
             update(35, "Matching lines to consistent voices")
-            diarization_audio = reference_audio
-            diarization_folder = folder
-            diarization_cues = cues
-            if selected_range:
-                diarization_folder = folder / "full-film-speaker-registry"
-                diarization_folder.mkdir(exist_ok=True)
-                diarization_audio = diarization_folder / "full-film-context-16k.flac"
-                if not diarization_audio.is_file():
-                    update(34.9, "Preparing whole-film voice context")
-                    run("ffmpeg", "-y", "-v", "error", "-i", str(original_source),
-                        "-map", f"0:{working_audio['index']}",
-                        "-vn", "-ac", "1", "-ar", "16000", "-c:a", "flac", str(diarization_audio))
-                diarization_cues = copy.deepcopy(cues)
-                for cue in diarization_cues:
-                    cue["start"] = float(cue["start"]) + range_start
-                    cue["end"] = float(cue["end"]) + range_start
-                update(35, "Registering voices from the whole film")
-                diarization_cache_artifact = (
-                    f"speaker-diarization-community1-v2-stream-{working_audio['index']}.json"
-                )
-                restored_diarization = restore_json_artifact(
-                    folder, fingerprint, diarization_cache_artifact,
-                    diarization_folder / "speaker-diarization.json", expected_version=2,
-                )
-                if restored_diarization:
-                    log("Reused the prior whole-film voice-turn analysis for this exact soundtrack")
             diarization = diarize(
-                diarization_audio, diarization_folder,
+                reference_audio, folder,
                 lambda value: update(35 + value * 1.2, f"Mapping speaker turns · {value * 100:.0f}%"), checkpoint,
             )
-            if diarization and selected_range and not restored_diarization:
-                store_json_artifact(
-                    folder, fingerprint, diarization_cache_artifact,
-                    diarization_folder / "speaker-diarization.json", expected_version=2,
-                )
             if diarization:
-                assign_diarized_speakers(diarization_cues, diarization)
-                if diarization_cues is not cues:
-                    for cue, registered in zip(cues, diarization_cues):
-                        for key in ("speaker_id", "speaker", "speaker_confidence", "diarization_label",
-                                    "speaker_assignment", "overlapping_speech"):
-                            if key in registered:
-                                cue[key] = registered[key]
+                assign_diarized_speakers(cues, diarization)
                 labels = sorted({str(turn["speaker"]) for turn in
                                  (diarization.get("exclusive_diarization") or diarization.get("diarization") or [])})
                 store.update(job_id, speaker_registry={
-                    "scope": "whole film" if selected_range else "processed film",
                     "voice_clusters": len(labels), "labels": labels,
                 })
                 confident_voices = len({int(cue["speaker_id"]) for cue in cues
                                         if float(cue.get("speaker_confidence", 0.0)) >= 0.62})
-                log(f"pyannote Community-1 used {(source_duration if selected_range else duration) / 60:.1f} minutes of film context "
+                log(f"pyannote Community-1 used {duration / 60:.1f} minutes of film context "
                     f"and found {confident_voices} confident voices in the dialogue map")
             else:
                 log("pyannote Community-1 is unavailable; using CAMPPlus confidence-gated speaker clustering")
@@ -700,7 +606,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 # EXP-ENTITY-001: names as a program-level object — consensus spelling across
                 # all mentions (glossary/metadata as evidence), transcript rewritten before translation.
                 from app.services.entities import build_lexicon, canonicalize_cues, write_lexicon
-                lexicon = build_lexicon(cues, options.get("glossary") or {}, metadata_text=str(original_source.stem).replace("-", " ").replace("_", " "))
+                lexicon = build_lexicon(cues, options.get("glossary") or {}, metadata_text=str(source.stem).replace("-", " ").replace("_", " "))
                 rewrites = canonicalize_cues(cues, lexicon)
                 write_lexicon(lexicon, folder / "entity-lexicon.json")
                 log(f"Title lexicon: {len(lexicon['entries'])} entit(y/ies), {rewrites} mention(s) canonicalized"
@@ -1381,23 +1287,17 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
             log("The embedded subtitle track is image-based or unreadable; using speech recognition")
     parsed = parse_srt(selected) if selected else []
     (folder / "source-language.txt").write_text(str(options.get("source_language", "auto")), encoding="utf-8")
-    # A sidecar is timed to the whole film, an extracted track to the selected section.
-    subtitle_origin = float(options.get("range_start") or 0.0) if source_label.startswith("Sidecar") else 0.0
     song_marks = singing.music_marks(selected) if selected and parsed else []
     if (parsed and str(options.get("source_language", "auto")) == "English" and looks_english(parsed, language)):
-        lines, script_note = cues_from_script(parsed, audio, folder, options, subtitle_origin, song_marks, checkpoint, update, log)
+        lines, script_note = cues_from_script(parsed, audio, folder, options, song_marks, checkpoint, update, log)
         if lines:
             return lines, f"{source_label} · {script_note}"
     if parsed:
         update(26.5, "Checking subtitle timing against the audio")
-        parsed, song_marks = synchronise_subtitles(parsed, song_marks, audio, folder, options, subtitle_origin,
+        parsed, song_marks = synchronise_subtitles(parsed, song_marks, audio, folder, options,
                                                    checkpoint, update, log)
         if not parsed:
             source_label = ""
-    if parsed and source_label.startswith("Sidecar"):
-        if float(options.get("range_start") or 0.0) > 0 or options.get("range_end") is not None:
-            parsed = trim_to_section(parsed, subtitle_origin, options.get("range_end"))
-            source_label += " · trimmed to selected section"
     checkpoint()
     update(28, "Building a source-language dialogue map with word timing")
     cues = transcribe_long_audio(audio, folder, options.get("whisper_model", "turbo"), checkpoint, update,
@@ -1406,33 +1306,25 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
     # looks_english() is the only language detector we have for subtitle text.
     if parsed and str(options.get("target_language", "English")) == "English" and looks_english(parsed, language):
         reconciled = reconcile_subtitles_with_asr(parsed, cues)
-        keep_songs(reconciled, folder, [(a - subtitle_origin, b - subtitle_origin) for a, b in song_marks], checkpoint, log,
+        keep_songs(reconciled, folder, song_marks, checkpoint, log,
                    options.get("audio_mode") == "replace")
         return reconciled, source_label + " · word-aligned to source speech"
     if parsed:
         assign_subtitles_to_speech(parsed, cues)
         log("The subtitle wording is attached as translation evidence and ASR supplies word timing")
-    keep_songs(cues, folder, [(a - subtitle_origin, b - subtitle_origin) for a, b in song_marks], checkpoint, log,
+    keep_songs(cues, folder, song_marks, checkpoint, log,
                options.get("audio_mode") == "replace")
     engine = cues[0].get("asr_engine", "Whisper Turbo fallback") if cues else "local ASR"
     return cues, f"{engine} source transcript" + (f" · guided by {source_label}" if source_label else "")
 
 
-def trim_to_section(cards: list[dict], origin: float, finish: float | None) -> list[dict]:
-    """Move whole-film subtitle times onto the selected section's clock.
-
-    A card the cut leaves less than half of is dropped: its words are mostly not in the section.
-    """
-    limit = float(finish) if finish is not None else float("inf")
-    shifted = []
-    for card in cards:
-        start, end = max(float(card["start"]), origin), min(float(card["end"]), limit)
-        if end > start and end - start >= .5 * (float(card["end"]) - float(card["start"])):
-            shifted.append({**card, "start": round(start - origin, 3), "end": round(end - origin, 3)})
-    return shifted
+def within_film(cards: list[dict], duration: float) -> list[dict]:
+    """Leave out cards after the end of the video, such as the credits of a longer version."""
+    return [{**card, "end": min(float(card["end"]), duration)} for card in cards
+            if min(float(card["end"]), duration) - float(card["start"]) >= .5 * (float(card["end"]) - float(card["start"])) > 0]
 
 
-def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dict, origin: float,
+def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dict,
                      marks: list[tuple[float, float]], checkpoint: Callable, update: Callable, log: Callable
                      ) -> tuple[list[dict], str]:
     """Dialogue lines whose wording is the subtitle file's own; the audio only supplies timing.
@@ -1441,23 +1333,22 @@ def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dic
     Returns no lines when the file turns out to belong to a different video.
     """
     duration = audio_duration(audio)
-    finish = origin + duration
 
     def timed_cards(cards: list[dict]) -> tuple[list[dict], list[list[dict]] | None]:
-        section = [card for card in trim_to_section(cards, origin, finish) if float(card["start"]) < duration]
-        if not section or not settings.dub_align_subtitles:
-            return section, None
+        cards = within_film(cards, duration)
+        if not cards or not settings.dub_align_subtitles:
+            return cards, None
         try:
-            return section, subtitle_script.align_cards(section, audio, duration, folder, "English", checkpoint)
+            return cards, subtitle_script.align_cards(cards, audio, duration, folder, "English", checkpoint)
         except RuntimeError as exc:
             log(f"Subtitle lines keep the file's own times: {str(exc)[-300:]}")
-            return section, None
+            return cards, None
 
     update(27, "Timing the subtitle lines against the audio")
     cards, timed = timed_cards(parsed)
     if timed is not None and subtitle_script.misplaced_share(cards, timed) > subtitle_script.MAX_MISPLACED:
         log("The subtitle times do not fit this video; listening once to find the difference")
-        parsed, marks = synchronise_subtitles(parsed, marks, audio, folder, options, origin, checkpoint, update, log)
+        parsed, marks = synchronise_subtitles(parsed, marks, audio, folder, options, checkpoint, update, log)
         if not parsed:
             return [], ""
         cards, timed = timed_cards(parsed)
@@ -1466,7 +1357,7 @@ def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dic
     if not lines:
         return [], ""
     log(f"The subtitle file is the script: {len(lines)} line(s) use its exact wording; no speech was transcribed for them")
-    keep_songs(lines, folder, [(a - origin, b - origin) for a, b in marks], checkpoint, log,
+    keep_songs(lines, folder, marks, checkpoint, log,
                options.get("audio_mode") == "replace")
     return lines, "exact wording, timed to the speech" if timed is not None else "exact wording and times"
 
@@ -1700,7 +1591,7 @@ def transcribe_long_audio(audio: Path, folder: Path, model_name: str, checkpoint
 
 
 def synchronise_subtitles(parsed: list[dict], marks: list[tuple[float, float]], audio: Path, folder: Path, options: dict,
-                          origin: float, checkpoint: Callable, update: Callable, log: Callable
+                          checkpoint: Callable, update: Callable, log: Callable
                           ) -> tuple[list[dict], list[tuple[float, float]]]:
     """Listen once without the subtitles, then move them to where their words were heard."""
     probe_folder = folder / "subtitle-sync"
@@ -1710,7 +1601,7 @@ def synchronise_subtitles(parsed: list[dict], marks: list[tuple[float, float]], 
     heard = transcribe_long_audio(audio, probe_folder, options.get("whisper_model", "turbo"), checkpoint,
                                   lambda value, stage: update(26.5, "Checking subtitle timing against the audio"),
                                   subtitle_hints=whole)
-    words = [{**word, "start": float(word["start"]) + origin} for cue in heard for word in cue.get("words") or []]
+    words = [word for cue in heard for word in cue.get("words") or []]
     report = subtitle_sync.measure_sync(parsed, words)
     log(subtitle_sync.describe(report))
     (folder / "subtitle-sync.json").write_text(json.dumps(
@@ -1769,23 +1660,6 @@ def stereo_for_recovery(film_mix: Path, folder: Path) -> Path:
         run("ffmpeg", "-y", "-v", "error", "-i", str(film_mix), *convert, "-c:a", "flac", str(partial))
         partial.replace(stereo)
     return stereo
-
-
-def keyframe_at_or_before(source: Path, seconds: float) -> float:
-    """Where a stream copy starting at ``seconds`` will really begin."""
-    if seconds <= .001:
-        return 0.0
-    probe = json.loads(subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", f"{seconds:.3f}%+#1",
-         "-show_entries", "packet=pts_time:format=start_time", "-of", "json", str(source)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
-    ).stdout)
-    try:
-        origin = float(probe.get("format", {}).get("start_time") or 0.0)
-        found = float(probe["packets"][0]["pts_time"]) - origin
-    except (KeyError, IndexError, TypeError, ValueError):
-        return seconds                       # audio only: cuts are already precise
-    return round(found, 3) if 0 <= found <= seconds else seconds
 
 
 def prepare_asr_windows(audio: Path, folder: Path, subtitle_hints: list[dict]) -> list[dict]:
@@ -1989,12 +1863,12 @@ def build_adaptive_background(film_mix: Path, background: Path, cues: list[dict]
     return replaced
 
 
-SEED_COMMON = ["selected-source.mkv", "working-soundtrack-48k.flac", "cinema-dialogue.flac", "cinema-background.flac",
+SEED_COMMON = ["working-soundtrack-48k.flac", "cinema-dialogue.flac", "cinema-background.flac",
                "cinema-background-adaptive.flac", "cinema-background-separated.flac", "recovery-vocals.flac", "roformer-vocals.flac",
                "dialogue-primary-24k.flac", "dialogue-recovery-24k.flac", "dialogue-roformer-24k.flac", "dialogue-adaptive-24k.flac",
                "asr-dialogue-map.json", "asr-dialogue-map-primary.json", "media-fingerprint.json", "language-id.json",
                "visual-speaker-analysis.json", "visual-speaker-cues.json", "face-registry.json", "entity-lexicon.json",
-               "references", "emotion-references", "speaker-references", "full-film-speaker-registry", "asr-windows", "language-id"]
+               "references", "emotion-references", "speaker-references", "asr-windows", "language-id"]
 SEED_STRIP = {
     # tier "asr": reuse media/separation/ASR/speakers; re-run translation onward
     "asr": {"english", "adapted_dialogue", "literal_translation", "faithful_translation", "translation_is_target",
@@ -2036,19 +1910,6 @@ def seed_from_job(folder: Path, seed_folder: Path, tier: str) -> int:
         (folder / "cues.json").write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
         copied += 1
     return copied
-
-
-def probe_stream_starts(path: Path) -> list[float]:
-    """First packet time of every stream (seconds), for sanity-checking stream copies."""
-    text = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=start_time", "-of", "csv=p=0", str(path)],
-                          capture_output=True, text=True).stdout
-    out = []
-    for line in text.splitlines():
-        try:
-            out.append(float(line.strip().strip(",")))
-        except ValueError:
-            pass
-    return out
 
 
 def render_timeline(cues: list[dict], fitted_dir: Path, output: Path, duration: float,

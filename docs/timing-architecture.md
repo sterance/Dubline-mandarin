@@ -6,7 +6,7 @@
 
 ## 1. Narrative: the end-to-end timing model
 
-The **timing grid is the source media's own clock**, in seconds, after an optional range trim. When a section is selected, `run_pipeline` re-cuts the container to `selected-source.mkv` with `-ss/-t … -avoid_negative_ts make_zero` (`pipeline.py:266-272`), so from that point on *every* number in the job — cues, windows, references, the render timeline, the mix, QC — lives on a new zero-based clock, and `duration` (`pipeline.py:276`) is the canonical length of that clock. The only place the original clock reappears is the whole-film speaker registry, where cue copies are shifted by `+range_start` for diarization and then thrown away (`pipeline.py:532-535, 556-562`), and the whole-film face registry, which scans `original_source` (`pipeline.py:360-365`).
+The **timing grid is the source media's own clock**, in seconds. *Every* number in the job — cues, windows, references, the render timeline, the mix, QC — lives on that clock, and `duration` (`pipeline.py:276`) is the canonical length of that clock.
 
 Timing *evidence* enters from three independent sources: the forced aligner's per-word start/end (`qwen_asr_worker.py:57-60`), Whisper's segment/word timestamps in the fallback path (`whisper_worker.py:43-53`), and subtitle card timestamps (`subtitles.py:152-181`). These are reconciled into a single cue list where the **cue span `[start,end]` becomes the one timing object the rest of the pipeline uses** (`pipeline.py:1172-1241`). Word grouping into cues is decided purely by silence and punctuation heuristics — gap > 0.62 s, duration > 10 s, or sentence-final punctuation after 0.7 s (`qwen_asr_worker.py:42`) — and cues are then re-grouped into *utterances* on a same-speaker / gap ≤ 1.2 s / ≤ 12 s rule (`dialogue.py:216-241`), explicitly so that translation and voicing operate over a whole span "pauses included".
 
@@ -18,14 +18,10 @@ Nothing ever aligns the *generated* speech to the *source* speech beyond that si
 
 | Stage | file:function (line) | Operation | Input timing | Output timing | Reason (per code/comments) | Thresholds/constants | Downstream consumers |
 |---|---|---|---|---|---|---|---|
-| Intake | `main.py:normalized_options.optional_seconds` (573-583) | parse/round | user string | seconds, 3 dp | validate section | `round(…,3)`, `<0` rejected | job options |
-| Intake | `main.py:normalized_options` (585-588) | validate | range_start/end | — | end must follow start | — | pipeline |
-| Ingest | `pipeline.run_pipeline` (258-265) | clamp/gate | source_duration, range | range_start/end | selection must lie in film | `.001` epsilons | `selected_range` |
-| Ingest | `pipeline.run_pipeline` (266-272) | **trim + re-zero** | original clock | new 0-based clock | deliver the selected section | `-avoid_negative_ts make_zero` | *everything* |
 | Ingest | `pipeline.run_pipeline` (275-302) | derive | probe | `duration`, media dict | timeline length | — | render, mix, QC, exports |
 | Ingest | `pipeline.run_pipeline` (304-321) | ETA estimate | prior job durations | predicted_seconds | historical realtime factor | factor in `[.2, 2000]` | UI only |
 | Lang ID | `language_id.sample_offsets` (24-30) | sample/spread | duration | 1-4 probe offsets | probe without decoding all | `SAMPLE_SECONDS=30`, `//120`, `*1.2` | Whisper LID |
-| Faces | `visual_speakers.build_face_registry` (105-111) | span→single window | 0..source_duration | frame samples | cluster recurring faces | `--sample-fps .75` | face prototypes |
+| Faces | `visual_speakers.build_face_registry` (105-111) | span→single window | 0..duration | frame samples | cluster recurring faces | `--sample-fps .75` | face prototypes |
 | Faces | `visual_speakers_worker.main` (100, 144-159) | frame subsample | fps | `step = fps/sample_fps`; `now = frame/fps` | cheap restartable scan | `step ≥ 1` | cue face evidence |
 | ASR prep | `pipeline.prepare_asr_windows` (1368-1375) | pad/merge subtitle hints | card start/end | intervals | bound ASR context | `±0.65 s`, merge if gap `<3.0` and total `≤180` | ASR windows |
 | ASR prep | `pipeline.prepare_asr_windows` (1377-1393) | silence-gated segmentation | silencedetect | intervals | avoid hallucination over silence | `noise=-42dB:d=0.35`, min speech `0.24`, pad `±0.25`, fallback stride `180` | ASR windows |
@@ -40,7 +36,6 @@ Nothing ever aligns the *generated* speech to the *source* speech beyond that si
 | ASR fallback | `whisper_worker.overlap` (13-14, 41) | overlap match | src vs translated segs | source text | pair segments | `> 0` | cue source text |
 | Subs | `subtitles.parse_srt/timestamp` (152-181, 192-194) | parse | SRT text | seconds | card timing | — | build_cues |
 | Subs | `subtitles.parse_microdvd` (141-149) | frames→seconds | frame numbers | seconds | MicroDVD | `fps` arg (default 23.976) | cues |
-| Subs | `pipeline.build_cues` (1134-1147) | **truncate + shift** | sidecar cards | clipped to range, minus `range_start` | match trimmed media | `end > start` | reconciliation |
 | Subs | `pipeline.build_cues` (1158-1167) | overlap attach | ASR cue vs card | text only | subtitle as evidence | overlap `> .05` | translation |
 | Reconcile | `pipeline.reconcile_subtitles_with_asr` (1175-1185) | word→card assign | word midpoints | words per card | ASR = timing, subs = text | distance `≤ 0.55 s` | cue words |
 | Reconcile | (1189, 1195-1201) | **merge spans** | card ± ASR words | `speech_start/end` clamped to card ±0.5 | speech timing evidence | overlap `>0.04`, clamp `0.5` | cue span |
@@ -49,7 +44,6 @@ Nothing ever aligns the *generated* speech to the *source* speech beyond that si
 | Stem gate | `dialogue.build_adaptive_dialogue` (33-75) | cue-span paste + crossfade | cue span | adaptive dialogue stem | recover masked lines | pad `0.18 s`, fade `0.04 s`, RMS `2e-4`, ratio `0.08` | references, performance |
 | Perf | `dialogue.analyze_performance` (108-170) | window measurement | cue span; tail after end | pause_ratio, contour(10), pitch, pan, wps | performance/mix matching | frame `0.02 s`, thr `max(2e-4, rms*0.16)`, tail `0.25 s`, `words/max(0.2, span)` | adapter, render gain, QC |
 | Leakage | `dialogue.measure_dialogue_leakage` (179-196) | cue-span correlation + resample | cue span in 2 rates | leakage 0-1 | residue in M&E bed | `size<256`, rms `2e-4` | QC (`>.28`) |
-| Diar | `pipeline.run_pipeline` (523-535) | **shift +range_start** | trimmed cues | full-film clock copies | whole-film voice context | — | pyannote |
 | Diar | `diarization.assign_diarized_speakers` (68-92) | overlap accumulation | turns vs cue span | speaker_id/confidence | dominant turn wins | share `≥0.3`, overlap `>0.08`, conf `0.62`, `0.98` cap | merge, references |
 | Visual | `visual_speakers_worker.main` (160-219) | per-frame → per-cue bucket | `now` vs cue span | visible/motion/area per face | active-speaker evidence | face `min(w,h)<34`, area `<.00045`, motion window `≤ step*2` frames | fuse |
 | Visual | `visual_speakers_worker.main` (231-257) | aggregate over cue | per-sample motions | `mouth_visible`, confidences | one boolean per cue | `p70` motion, `/.035`, `/.012`, `/.55`, `/.60`, conf `≥.56`, vis `≥.55`, area `≥.0012` | slack, thresholds, lipsync |

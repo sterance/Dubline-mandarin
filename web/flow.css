@@ -46,17 +46,6 @@ body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
 .automatic-plan > i { font-style: normal; color: #555d68; }
 .start-row { padding: 3px 2px 0; }
 .start-row .primary { font-size: 13px; padding: 14px 19px; }
-.range-card {
-  display: grid; grid-template-columns: minmax(180px,1fr) 112px 24px 112px auto;
-  gap: 10px; align-items: end; margin-top: 12px; padding: 14px;
-  border: 1px solid #30343b; border-radius: 10px; background: #101216;
-}
-.range-card > div strong,.range-card > div span,.range-card label span { display:block; }
-.range-card > div strong { font-size: 12px; }
-.range-card > div span { color:var(--muted); font-size:10px; margin-top:4px; }
-.range-card label span { color:var(--muted); font-size:8px; text-transform:uppercase; letter-spacing:.1em; margin-bottom:6px; }
-.range-card input { width:100%; border:1px solid #323740; border-radius:8px; background:#171a1f; color:var(--ink); padding:10px; }
-.range-arrow { align-self:center; color:var(--muted); text-align:center; padding-top:13px; }
 .track-card { display:flex; align-items:end; gap:14px; margin-top:10px; padding:12px 14px; border:1px solid #30343b; border-radius:10px; background:#101216; }
 .track-card label { min-width:320px; }
 .track-card label span { display:block; color:var(--muted); font-size:8px; text-transform:uppercase; letter-spacing:.1em; margin-bottom:6px; }
@@ -108,9 +97,6 @@ body { font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   .absolute-strip { display: grid; }
   .dropzone { padding: 30px 18px; }
   .dropzone h2 { font-size: 20px; }
-  .range-card { grid-template-columns:1fr 24px 1fr; }
-  .range-card > div { grid-column:1/-1; }
-  .range-card .ghost { grid-column:1/-1; }
   .automatic-plan { padding: 14px; }
   .start-row p { text-align: center; }
   .start-row .primary { justify-content: center; }

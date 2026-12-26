@@ -47,7 +47,7 @@ def build(cards, tmp_path, monkeypatch, aligned, **options):
     monkeypatch.setattr(subtitle_script, "align_cards", aligned)
     monkeypatch.setattr(pipeline, "transcribe_long_audio", lambda *a, **k: pytest.fail("speech recognition was used"))
     return pipeline.cues_from_script(cards, tmp_path / "audio.flac", tmp_path, {"target_language": "Chinese", "audio_mode": "replace", **options},
-                                     0.0, [], lambda: None, lambda *a: None, lambda message: None)[0]
+                                     [], lambda: None, lambda *a: None, lambda message: None)[0]
 
 
 def test_every_line_is_the_subtitle_wording_with_one_speaker_each(cards, tmp_path, monkeypatch):
@@ -114,7 +114,7 @@ def test_two_voices_in_a_line_do_not_leave_the_original_under_the_dub(tmp_path, 
     assert abs(rendered[SAMPLE_RATE]) < .001
 
 
-def test_cards_mostly_outside_the_section_are_dropped():
-    cards = [{"start": 7.0, "end": 10.1, "text": "before"}, {"start": 10.2, "end": 12, "text": "inside"},
-             {"start": 19.0, "end": 23, "text": "after"}]
-    assert [card["text"] for card in pipeline.trim_to_section(cards, 10.0, 20.0)] == ["inside"]
+def test_cards_after_the_end_of_the_video_are_dropped():
+    cards = [{"start": 1.0, "end": 3.0, "text": "inside"}, {"start": 18.0, "end": 21.0, "text": "runs over"},
+             {"start": 19.0, "end": 23.0, "text": "mostly after"}, {"start": 30.0, "end": 31.0, "text": "credits"}]
+    assert [(card["text"], card["end"]) for card in pipeline.within_film(cards, 20.0)] == [("inside", 3.0), ("runs over", 20.0)]

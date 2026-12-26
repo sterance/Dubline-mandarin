@@ -30,13 +30,6 @@ def test_job_polling_summary_excludes_large_documents(tmp_path: Path):
     assert "cues" not in summary and "logs" not in summary
 
 
-def test_range_options_validate_reverse_range_before_queuing():
-    selected = normalized_options({"range_start": 1220, "range_end": 1320})
-    assert selected["range_start"] == 1220 and selected["range_end"] == 1320
-    with pytest.raises(HTTPException):
-        normalized_options({"range_start": 1320, "range_end": 1220})
-
-
 def test_delivery_failures_are_hard_qc_failures():
     media = {
         "video_tracks": 1, "duration_error_ms": 700, "original_audio_preserved": True,

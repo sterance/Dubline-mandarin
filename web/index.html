@@ -37,13 +37,6 @@
             <div class="picker-buttons"><button class="secondary" id="chooseVideo">1 · Choose video</button><button class="secondary" id="chooseSubtitles" disabled>2 · Choose subtitles</button></div>
           </div>
           <div id="selection" class="picked hidden"></div>
-          <div class="range-card" aria-label="Film section">
-            <div><strong>Duration</strong><span id="sourceDuration">Leave both times blank to dub the complete film.</span></div>
-            <label><span>Start</span><input id="rangeStart" inputmode="numeric" placeholder="00:00:00" aria-label="Section start time"></label>
-            <span class="range-arrow">→</span>
-            <label><span>End</span><input id="rangeEnd" inputmode="numeric" placeholder="End of video" aria-label="Section end time"></label>
-            <button class="ghost" id="fullRange" type="button">Full duration</button>
-          </div>
           <div class="track-card hidden" id="audioTrackRow"><label><span>Working soundtrack</span><select id="audioTrack"></select></label><small>Choose the full programme soundtrack, not commentary or audio description.</small></div>
           <div class="track-card"><label><span>Dub into</span><select id="targetLanguage">
             <option value="Chinese" selected>Chinese</option><option value="English">English</option><option value="French">French</option><option value="German">German</option>
