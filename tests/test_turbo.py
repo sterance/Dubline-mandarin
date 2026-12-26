@@ -80,8 +80,11 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
         for number, item in enumerate(reversed(items), 1):
             rate = 22_050
             sf.write(item["raw"], .2 * np.sin(np.arange(int(rate * item["target"] * .9)) * .06), rate)
-            progress({"progress": number / len(items), "index": number - 1, "cue_index": item["cue_index"], "attempts": 1,
+            progress({"progress": number / len(items) * .8, "index": number - 1, "cue_index": item["cue_index"], "attempts": 1,
                       "raw_duration": item["target"] * .9, **fit_audio(Path(item["raw"]), Path(item["fitted"]), item["target"])})
+        for item in (items[2], items[0]):
+            progress({"progress": .9, "index": 0, "cue_index": item["cue_index"], "attempts": 2, "second_take": "not better", "rushed_lines": 2,
+                      **{key: 0 for key in ("raw_duration", "stretch_percent", "active_duration")}})
     monkeypatch.setattr(pipeline, "adapt_dialogue", translate)
     monkeypatch.setattr(pipeline, "synthesize_voice_lines", voice)
 
@@ -90,10 +93,16 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
                   "filename": film.name, "sidecars": [str(script)], "logs": [],
                   "options": {"target_language": "Chinese", "engine": "indextts", "audio_mode": "replace",
                               "output_dir": str(tmp_path / "finished")}})
+    shown, save = [], store.update
+    monkeypatch.setattr(store, "update", lambda *a, **k: (shown.append(str(k.get("stage"))), save(*a, **k))[1])
     pipeline.run_pipeline("one", store)
 
     job = store.get("one")
     assert not job.get("error"), job["error"]
+    # The lines came back last to first; the count only climbs.
+    assert [stage for stage in shown if stage.startswith(("Voicing line", "Second take"))] == [
+        "Voicing line 1 of 3", "Voicing line 2 of 3", "Voicing line 3 of 3",
+        "Second take of rushed line 1 of 2", "Second take of rushed line 2 of 2"]
     assert job["qc"]["failures"] == []
     assert translated == [["The blue kettle is full of marbles.", "Who put them there?", "It was the gardener."]]
     # Nothing is flagged because a check was skipped; the second speaker really is uncertain.
@@ -192,26 +201,31 @@ def test_a_rushed_line_gets_one_more_take_and_keeps_the_better(tmp_path, monkeyp
     from app.services import tts_worker
     monkeypatch.setattr(settings, "dub_second_take_rushed", True)
     # Seconds of voice in the first and second take, for a slot of one second.
-    takes = {0: [.9], 1: [1.8, 1.0], 2: [1.5, 1.9], 3: [1.6, .3]}
+    takes = {0: [.9], 1: [1.8, 1.0], 2: [1.5, 1.9], 3: [1.6, .3], 4: [1.7]}      # the last cannot be voiced again
 
     class Group:
         def __init__(self, model):
             pass
 
         def synthesize(self, items, language, done):
+            left = []
             for item in items:
+                if not takes[item["cue_index"]]:
+                    left.append(item)
+                    continue
                 seconds = takes[item["cue_index"]].pop(0)
                 sf.write(item["raw"], .2 * np.sin(np.arange(int(22_050 * seconds)) * .06), 22_050)
                 done(item, 1.0)
-            return []
+            return left
     monkeypatch.setattr(fast_voice, "GroupVoice", Group)
     engine = type("Engine", (), {"_load": lambda self: None})()
     items = [{"cue_index": n, "text": "水壶是蓝色的", "language": "ZH", "target": 1.0,
-              "raw": str(tmp_path / f"raw{n}.wav"), "fitted": str(tmp_path / f"fitted{n}.wav")} for n in range(4)]
+              "raw": str(tmp_path / f"raw{n}.wav"), "fitted": str(tmp_path / f"fitted{n}.wav")} for n in range(5)]
     tts_worker.voice_together(engine, items)
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     last = {event["cue_index"]: event for event in events}
-    assert [last[n].get("second_take") for n in range(4)] == [None, "used", "not better", "not better"]   # the last one lost its words
+    assert [last[n].get("second_take") for n in range(5)] == [None, "used", "not better", "not better", "not better"]   # line 3 lost its words
+    assert [event["rushed_lines"] for event in events if event.get("second_take")] == [4] * 4
     assert sf.info(items[1]["raw"]).duration == pytest.approx(1.0, abs=.01) and sf.info(items[2]["raw"]).duration == pytest.approx(1.5, abs=.01)
     assert last[2]["stretch_percent"] > 12 and not any(takes.values())
     assert [event["progress"] for event in events] == sorted(event["progress"] for event in events) and events[-1]["progress"] == 1

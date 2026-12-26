@@ -758,6 +758,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 "cue_index": index,
             })
 
+        first_done, second_done = line_counter(), line_counter()
+
         def voice_progress(event: dict) -> None:
             value = float(event["progress"])
             completed_index = int(event["cue_index"] if "cue_index" in event else event["index"])
@@ -777,7 +779,9 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 **({"second_take": event["second_take"]} if event.get("second_take") else {}),
             }
             persist_cues(completed_index)
-            update(44 + value * 36, f"{'Second take of rushed' if event.get('second_take') else 'Voicing'} line {completed_index + 1} of {total}",
+            update(44 + value * 36,
+                   f"Second take of rushed line {second_done(completed_index)} of {event['rushed_lines']}" if event.get("second_take")
+                   else f"Voicing line {first_done(completed_index)} of {len(tts_items)}",
                    current_cue=completed_index + 1)
 
         engine_label = "Qwen3-TTS" if voice_engine == "qwen-tts" else "IndexTTS"
@@ -843,6 +847,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 item["text"] = cues[index]["spoken_text"]
                 retry_items.append(item)
 
+            corrected_done = line_counter()
+
             def retry_progress(event: dict) -> None:
                 cue_index = int(event["cue_index"] if "cue_index" in event else event["index"])
                 cues[cue_index]["qc"] = {
@@ -857,7 +863,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                     "adapted_retry": True,
                 }
                 update(80.5 + float(event["progress"]) * 0.5,
-                       f"Resynthesizing corrected line {cue_index + 1} of {total}",
+                       f"Resynthesizing corrected line {corrected_done(cue_index)} of {len(retry_items)}",
                        current_cue=cue_index + 1)
 
             synthesize(retry_items, "timing retries", retry_progress)
@@ -979,6 +985,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 item["text"] = cues[index]["spoken_text"]
                 fuller_items.append(item)
 
+            fuller_done = line_counter()
+
             def fuller_progress(event: dict) -> None:
                 cue_index = int(event["cue_index"] if "cue_index" in event else event["index"])
                 cues[cue_index]["qc"] = {
@@ -993,7 +1001,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                     "lengthened_retry": True,
                 }
                 update(80.7 + float(event["progress"]) * 0.2,
-                       f"Resynthesizing lengthened line {cue_index + 1} of {total}", current_cue=cue_index + 1)
+                       f"Resynthesizing lengthened line {fuller_done(cue_index)} of {len(fuller_items)}", current_cue=cue_index + 1)
 
             synthesize(fuller_items, "length retries", fuller_progress)
             persist_cues(force=True)
@@ -1023,6 +1031,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 item["use_random"] = True
                 word_retry_items.append(item)
 
+            word_retry_done = line_counter()
+
             def word_retry_progress(event: dict) -> None:
                 cue_index = int(event["cue_index"] if "cue_index" in event else event["index"])
                 cues[cue_index].setdefault("qc", {}).update({
@@ -1038,7 +1048,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                     "word_retry": True,
                 })
                 update(81 + float(event["progress"]) * 0.3,
-                       f"Regenerating word mismatch · line {cue_index + 1}",
+                       f"Regenerating word mismatch · line {word_retry_done(cue_index)} of {len(word_retry_items)}",
                        current_cue=cue_index + 1)
 
             synthesize(word_retry_items, "intelligibility retries", word_retry_progress)
@@ -1316,6 +1326,16 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
                options.get("audio_mode") == "replace")
     engine = cues[0].get("asr_engine", "Whisper Turbo fallback") if cues else "local ASR"
     return cues, f"{engine} source transcript" + (f" · guided by {source_label}" if source_label else "")
+
+
+def line_counter() -> Callable[[int], int]:
+    """How many different lines are finished so far: lines voiced in groups finish out of script order."""
+    finished: set[int] = set()
+
+    def count(cue_index: int) -> int:
+        finished.add(cue_index)
+        return len(finished)
+    return count
 
 
 def within_film(cards: list[dict], duration: float) -> list[dict]:

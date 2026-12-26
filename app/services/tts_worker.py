@@ -184,9 +184,13 @@ def voice_together(engine: IndexTTSEngine, items: list[dict]) -> None:
         return
     originals, tried = {int(item["cue_index"]): item for item in items}, 0
 
-    def choose(second: dict, _factor: float) -> None:
+    def tell(index: int, metrics: dict, result: str) -> None:
         nonlocal tried
         tried += 1
+        print(json.dumps({"progress": share + (1 - share) * tried / len(rushed), "index": tried - 1, "cue_index": index,
+                          **metrics, "attempts": 2, "second_take": result, "rushed_lines": len(rushed)}), flush=True)
+
+    def choose(second: dict, _factor: float) -> None:
         index = int(second["cue_index"]); kept = originals[index]; first = first_takes[index]; metrics = fit(second)
         better = better_take(second["text"], first, metrics)
         for name in ("raw", "fitted"):
@@ -194,13 +198,12 @@ def voice_together(engine: IndexTTSEngine, items: list[dict]) -> None:
                 os.replace(second[name], kept[name])
             else:
                 Path(second[name]).unlink(missing_ok=True)
-        print(json.dumps({"progress": share + (1 - share) * tried / len(rushed), "index": tried - 1, "cue_index": index,
-                          **(metrics if better else first), "attempts": 2,
-                          "second_take": "used" if better else "not better"}), flush=True)
+        tell(index, metrics if better else first, "used" if better else "not better")
 
     group = group or GroupVoice(engine._load())
     with timed("second_takes_of_rushed_lines"):
-        group.synthesize(rushed, rushed[0]["language"], choose)     # a line it cannot voice keeps its first take
+        for item in group.synthesize(rushed, rushed[0]["language"], choose):     # could not be voiced again
+            tell(int(item["cue_index"]), first_takes[int(item["cue_index"])], "not better")
 
 
 def duration(path: Path) -> float:
