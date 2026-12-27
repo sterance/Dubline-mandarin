@@ -6,7 +6,9 @@ import pytest
 from app.config import settings
 from app.services import pipeline, subtitle_script
 from app.services.pipeline import SAMPLE_RATE, render_timeline
-from app.services.subtitles import parse_srt
+from app.services.dialogue import merge_into_utterances
+from app.services.early_translation import merge_by_sentence
+from app.services.subtitles import parse_srt, subtitle_letters, write_clean_srt
 
 SRT = """1
 00:00:01,000 --> 00:00:03,000
@@ -48,6 +50,58 @@ def build(cards, tmp_path, monkeypatch, aligned, **options):
     monkeypatch.setattr(pipeline, "transcribe_long_audio", lambda *a, **k: pytest.fail("speech recognition was used"))
     return pipeline.cues_from_script(cards, tmp_path / "audio.flac", tmp_path, {"target_language": "Chinese", "audio_mode": "replace", **options},
                                      [], lambda: None, lambda *a: None, lambda message: None)[0]
+
+
+def card(tmp_path, text):
+    path = tmp_path / "card.srt"
+    path.write_text(f"1\n00:00:01,000 --> 00:00:04,000\n{text}\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("text, people", [
+    ("More soup, Megan?\n- Thanks.", ["More soup, Megan?", "Thanks."]),                      # one dash is enough
+    ("-More soup?\n-Thanks.", ["More soup?", "Thanks."]),
+    ("I hid the ladder\nbehind the shed.\n- which shed?", ["I hid the ladder behind the shed.", "which shed?"]),
+    ("- I hid the ladder\nbehind the shed.", ["I hid the ladder behind the shed."]),
+    ("I thought we could--\n- Never!", ["I thought we could--", "Never!"]),
+    ("I hid the ladder\n- you know - there.", ["I hid the ladder - you know - there."]),      # a pause, not a person
+    ("- Megan,\n- was it the rake?", ["Megan,", "was it the rake?"]),
+    ("Nobody here is anti\n-ladder.", ["Nobody here is anti-ladder."]),
+    ("{\\an8}The shed{\\need a ladder? Call us} is shut.", ["The shed is shut."]),
+    ("Drop the rake! - I'm dropping it.", ["Drop the rake!", "I'm dropping it."]),
+    ("&gt;&gt; Good evening.\n&gt;&gt; Is it?", ["Good evening.", "Is it?"]),
+    ('<font color="#ffff00">Whose rake is\nthis?</font><font color="#00ffff"> Mine.</font>\n<font color="#ffff00">Oh.</font>',
+     ["Whose rake is this?", "Mine.", "Oh."]),
+    ('I <font color="#ffff00">really</font> mean it.', ["I really mean it."]),                # emphasis
+    ("<i>The shed<br>is locked.</i>", ["The shed is locked."]),
+    ("The shed\nIs locked.\n-", ["The shed is locked."]),
+    ("One.\nTwo.", ["One. Two."]),
+])
+def test_a_line_break_means_another_speaker_and_nothing_else(tmp_path, text, people):
+    source = card(tmp_path, text)
+    before = source.read_bytes()
+    assert [item["text"] for item in parse_srt(source)] == [item.strip("- ") for item in people]
+    assert [item["simultaneous_card"] for item in parse_srt(source)] == [len(people) > 1] * len(people)
+    tidy = write_clean_srt(source, tmp_path / "tidy.srt")
+    lines = tidy.read_text(encoding="utf-8").strip().split("\n")[2:]
+    assert lines == ([f"- {item}" for item in people] if len(people) > 1 else people)
+    assert subtitle_letters(tidy) == subtitle_letters(source) and source.read_bytes() == before
+    assert write_clean_srt(tidy, tmp_path / "again.srt").read_bytes() == tidy.read_bytes()
+
+
+def test_names_start_a_speaker_and_sound_notes_stay_only_in_the_tidy_file(tmp_path):
+    source = card(tmp_path, "MEGAN: The rake?\nJOSEF: [sighs]\nIn the shed.")
+    assert [(item["subtitle_speaker_hint"], item["text"]) for item in parse_srt(source)] == [("Megan", "The rake?"), ("Josef", "In the shed.")]
+    assert "- JOSEF: [sighs] In the shed." in write_clean_srt(source, tmp_path / "tidy.srt").read_text(encoding="utf-8")
+    assert len(parse_srt(card(tmp_path, "THE SHED IS SHUT.\nREMEMBER: KNOCK."))) == 1       # capitals throughout
+
+
+def test_the_two_speakers_of_one_card_are_never_joined_again(tmp_path):
+    lines = subtitle_script.lines_from_cards(parse_srt(card(tmp_path, "I thought we could--\n- never, Megan!")), None, "English", False, 10.0)
+    assert len(lines) == 2 and lines[0]["end"] <= lines[1]["start"]
+    assert len(merge_by_sentence(lines)) == 2
+    merged = merge_into_utterances([{**line, "id": number, "speaker_id": 1} for number, line in enumerate(lines, 1)])
+    assert [item["shared_cards"] for item in merged] == [[0], [0]]
 
 
 def test_every_line_is_the_subtitle_wording_with_one_speaker_each(cards, tmp_path, monkeypatch):

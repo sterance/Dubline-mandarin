@@ -8,6 +8,7 @@ import time
 from typing import Callable
 
 from app.services.dialogue import merge_into_utterances
+from app.services.subtitles import on_one_card
 
 
 def merge_by_sentence(cues: list[dict]) -> list[dict]:
@@ -18,7 +19,7 @@ def merge_by_sentence(cues: list[dict]) -> list[dict]:
     group, previous = 0, None
     marked = []
     for cue in cues:
-        carries_on = (previous is not None and not cue.get("simultaneous_card") and not previous.get("simultaneous_card")
+        carries_on = (previous is not None and not on_one_card(previous, cue) and not cue.get("simultaneous_card") and not previous.get("simultaneous_card")
                       and str(cue.get("source", "")).lstrip(" \"'“‘")[:1].islower())
         group += not carries_on
         marked.append({**cue, "speaker_id": group})

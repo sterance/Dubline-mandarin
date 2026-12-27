@@ -1,3 +1,4 @@
+import re
 import json
 import subprocess
 import sys
@@ -161,13 +162,36 @@ def test_study_exports_match_the_final_dub(tmp_path):
         sf.write(clips / f"{index:06d}.wav", np.zeros(24_000, dtype="float32"), 24_000)
     exports = write_exports(tmp_path, cues, clips, 10.0, "Chinese")
     study = parse_blocks(exports["study"]); plain = parse_blocks(exports["srt"])
-    assert study[0][1:] == ["他在银行里走了半天。", "tā zài yínháng lǐ zǒu le bàntiān.", "He walked around the bank for ages."]
-    assert [block[1] for block in plain] == ["他在银行里走了半天。", "门锁了吗？", "我听见有人。"]
+    green, yellow = ('<font color="{}">{{}}</font>'.format(colour).format for colour in ("#B5E3B0", "#F5E6A3"))
+    assert study[0][1:] == [green("他在银行里走了半天。"), yellow("tā zài yínháng lǐ zǒu le bàntiān."), "He walked around the bank for ages."]
+    assert [block[1] for block in plain] == [green(text) for text in ("他在银行里走了半天。", "门锁了吗？", "我听见有人。")]
     assert [block[-1] for block in study[1:]] == ["Is the door locked?", "I can hear someone."]
     assert study[0][0] == "00:00:01,000 --> 00:00:03,160"        # the card may not run into the next line
-    assert [block[1] for block in parse_blocks(exports["pinyin_only"])][0] == "tā zài yínháng lǐ zǒu le bàntiān."
-    assert "<" not in Path(exports["pinyin"]).read_text(encoding="utf-8").replace("-->", "")
+    assert [block[1] for block in parse_blocks(exports["pinyin_only"])][0] == yellow("tā zài yínháng lǐ zǒu le bàntiān.")
+    assert "HANG2" not in Path(exports["pinyin"]).read_text(encoding="utf-8")
     assert "study" not in write_exports(tmp_path, cues, clips, 10.0, "English")
+
+
+def test_two_people_on_one_card_stay_together_and_long_lines_are_not_broken(tmp_path):
+    long = "The very long ladder behind the garden shed has been missing since the beginning of last summer, I think"
+    cues = [
+        {"id": 1, "start": 1.0, "end": 2.0, "english": "还要汤吗？真的？", "source": "More soup? Really?", "speaker_id": 1, "shared_cards": [4]},
+        {"id": 2, "start": 2.2, "end": 3.0, "english": "谢谢。", "source": "Thanks.", "speaker_id": 2, "shared_cards": [4, 5]},
+        {"id": 3, "start": 3.2, "end": 4.0, "english": "好。", "source": "Good.", "speaker_id": 1, "shared_cards": [5]},
+        {"id": 4, "start": 5.0, "end": 6.0, "english": "哦", "source": "Oh", "speaker_id": 1, "shared_cards": [8], "nonverbal_filler": True},
+        {"id": 5, "start": 6.0, "end": 9.0, "english": "梯子不见了", "source": long, "speaker_id": 2, "shared_cards": [8]},
+    ]
+    clips = tmp_path / "clips"; clips.mkdir()
+    for index in range(1, 6):
+        sf.write(clips / f"{index:06d}.wav", np.zeros(24_000, dtype="float32"), 24_000)
+    study = parse_blocks(write_exports(tmp_path, cues, clips, 10.0, "Chinese")["study"])
+    plain = [[re.sub(r"</?font[^>]*>", "", line) for line in block] for block in study]
+    assert plain[0] == ["00:00:01,000 --> 00:00:03,000", "- 还要汤吗？真的？", "- 谢谢。", "- háiyào tāng ma? zhēnde?", "- xièxiè.",
+                        "- More soup? Really?", "- Thanks."]
+    assert ["#B5E3B0" in line for line in study[0][1:]] == [True, True] + [False] * 4
+    assert ["#F5E6A3" in line for line in study[0][1:]] == [False, False, True, True, False, False]
+    assert plain[1][1:] == ["好。", "hǎo.", "Good."]            # not a chain of everyone who ever shared a card
+    assert plain[2][1] == "梯子不见了" and plain[2][-1] == long and len(plain) == 3
 
 
 def parse_blocks(path):

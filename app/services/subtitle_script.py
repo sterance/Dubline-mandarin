@@ -126,7 +126,7 @@ def lines_from_cards(cards: list[dict], timed: list[list[dict]] | None, language
                      duration: float) -> list[dict]:
     """One line per speaker turn.  Text always comes from the subtitle, never from recognition."""
     lines = []
-    for card, words, (card_start, card_end) in zip(cards, timed or [[] for _ in cards], _card_shares(cards)):
+    for index, (card, words, (card_start, card_end)) in enumerate(zip(cards, timed or [[] for _ in cards], _card_shares(cards))):
         low = max(0.0, float(card["start"]) - PAD)
         high = min(duration, float(card["end"]) + PAD)
         words = [{**word, "start": round(min(max(word["start"], low), high), 3),
@@ -153,6 +153,8 @@ def lines_from_cards(cards: list[dict], timed: list[list[dict]] | None, language
             "subtitle_speaker_hint": card.get("subtitle_speaker_hint"),
             "nonverbal_annotations": card.get("nonverbal_annotations", []),
             **({"keep_original": True} if card.get("keep_original") else {}),
+            # Two people on one card are two lines for the dub, and one card again in its subtitles.
+            **({"shared_cards": [index - int(card.get("card_speaker_index", 0))]} if card.get("simultaneous_card") else {}),
         })
     # The aligner may let neighbours touch; a line never starts before the one it follows.
     lines.sort(key=lambda line: (line["subtitle_start"], line["start"]))

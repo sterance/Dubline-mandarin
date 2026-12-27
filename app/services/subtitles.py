@@ -202,45 +202,128 @@ def _uncapitalise_wraps(lines: list[str]) -> list[str]:
     for line in lines[1:]:
         first = re.match(r"[A-Za-z']+", line)
         if first and first.group().lower() in _LOWER and first.group()[0].isupper() and not first.group()[1:].isupper() \
-                and not re.search(r"[.!?:…\"”]\s*$", fixed[-1]):
+                and not re.search(r"[.!?:…\"”\])♪#*]\s*$", fixed[-1]):
             line = line[0].lower() + line[1:]
         fixed.append(line)
     return fixed
 
 
+_CARD = re.compile(
+    r"(?:^|\n)(?:\d+\s*\n)?(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})[^\n]*\n(.*?)(?=\n\s*\n|\Z)",
+    re.DOTALL)
+_LINE_BREAK = re.compile(r"(?i)<br\s*/?>|\\n|[\x0b\x0c\x85\u2028\u2029]")
+_TAG = re.compile(r"<[^>]+>|\{\\[^}]+\}")
+# "- Hello", "-Hello" and ">> Hello" start a speaker's words; "--" is a pause.
+_DASH = re.compile(r"(?:[-‐‑–—−](?![-‐‑–—−])|>>+)\s*")
+_NAMED = re.compile(r"[A-Z][A-Z0-9 _.'#-]{1,28}:(?=\s+\S)")
+_ENDED = re.compile(r"(?:[.!?…\"”')\]♪♫#:*]|[-–—])$")
+
+
+def _with_line_breaks(raw: str) -> str:
+    """The text of a card with every kind of line break as a real one, and without {\\an8} position marks."""
+    return html.unescape(_LINE_BREAK.sub("\n", re.sub(r"\{\\[^}]+\}", "", raw)))
+
+
+def speaker_turns(raw: str) -> list[list[str]]:
+    """The lines of one card, grouped by who says them; tags and the marks of a new speaker are removed.
+
+    A dash on any line, a change of text colour, "NAME:" and ">>" start another speaker. Every other
+    line only wraps the one before it.
+    """
+    text = _with_line_breaks(raw)
+    names = any(char.islower() for char in _TAG.sub("", text))         # in capitals throughout, "NOTE:" is no name
+    # Where the colour changes, between two sentences and not after a name: "TAPE: <colour>Hello".
+    parts, colours, last = [], [], None
+    for piece in re.split(r"(<[^>]+>|\n)", text):
+        if opened := re.match(r"(?i)<font\b(?:[^>]*?\bcolor\s*=\s*[\"']?([#\w]+))?", piece):
+            colours.append((opened.group(1) or (colours[-1] if colours else "")).lower())
+        elif re.match(r"(?i)</font", piece):
+            colours = colours[:-1]
+        elif piece == "\n" or not _TAG.fullmatch(piece):
+            if re.search(r"\w", piece):
+                colour, before = colours[-1] if colours else "", "".join(parts).rstrip()
+                if last is not None and colour != last and not re.search(r"\w:$", before) \
+                        and (_ENDED.search(before) or not re.match(r"\W*[a-z]", piece)):
+                    parts.append("\0")
+                last = colour
+            parts.append(piece)
+    turns: list[list[str]] = []
+    dashed = False                  # the card itself opens with "- "
+    for block in _TAG.sub("", "".join(parts)).split("\0"):
+        starts = True
+        for line in block.split("\n"):
+            # "Drop it! - I'm dropping it." is two speakers on one line.
+            for position, line in enumerate(re.split(r"(?<=[.!?…\"”])\s+(?=[-–](?![-–])\s?[A-Z\"“])", line)):
+                line = re.sub(r"\s+", " ", line).strip()
+                if not line:
+                    continue
+                dash, ended = _DASH.match(line), bool(turns) and bool(_ENDED.search(turns[-1][-1]))
+                words = line[dash.end():] if dash else line
+                spaced = bool(dash) and dash.group().endswith(" ")
+                dashed = dashed or (not turns and spaced)
+                if not turns or starts or position or (dash and (ended or dashed and spaced or not re.match(r"[a-z\d]", words))) \
+                        or (names and ended and _NAMED.match(line)):
+                    turns.append([words])
+                elif dash and not spaced:                 # "anti / -winger" is one word
+                    turns[-1][-1] += line
+                else:
+                    turns[-1].append(line)
+                starts = False
+                if not turns[-1][-1]:                  # a dash with nothing after it
+                    turns[-1].pop()
+                    if not turns[-1]:
+                        turns.pop()
+    return turns
+
+
+def shown_together(texts: list[str]) -> str:
+    """One card: a line for each speaker when there are several, and no other line break."""
+    return "\n".join(f"- {text}" for text in texts) if len(texts) > 1 else "".join(texts)
+
+
+def on_one_card(one: dict, two: dict) -> bool:
+    """Whether the subtitles show these lines together, as the words of two different people."""
+    return bool(set(one.get("shared_cards") or []) & set(two.get("shared_cards") or []))
+
+
+def write_clean_srt(source: Path, output: Path) -> Path:
+    """A copy of the subtitles in which a line break always means another speaker. Times and sound notes stay."""
+    cards = []
+    for match in _CARD.finditer(read_text(source)):
+        turns = [" ".join(_uncapitalise_wraps(lines)) for lines in speaker_turns(match.group(3))]
+        if turns:
+            cards.append({"start": timestamp(match.group(1)), "end": timestamp(match.group(2)), "text": shown_together(turns)})
+    write_srt(cards, output)
+    return output
+
+
+def subtitle_letters(path: Path) -> str:
+    """Every letter and digit of the dialogue, for checking that a rewritten file still says the same."""
+    cards = (_with_line_breaks(match.group(3)) for match in _CARD.finditer(read_text(path)))
+    return "".join(re.sub(r"[\W_]+", "", _TAG.sub("", card)) for card in cards).lower()
+
+
 def parse_srt(path: Path) -> list[dict]:
     content = read_text(path)
-    pattern = re.compile(
-        r"(?:^|\n)(?:\d+\s*\n)?(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[,.]\d{1,3})[^\n]*\n(.*?)(?=\n\s*\n|\Z)",
-        re.DOTALL,
-    )
     cues = []
-    matches = list(pattern.finditer(content))
+    matches = list(_CARD.finditer(content))
     for number, match in enumerate(matches):
         start, end = timestamp(match.group(1)), timestamp(match.group(2))
-        raw = re.sub(r"<[^>]+>|\{\\[^}]+\}", "", html.unescape(match.group(3)))
+        raw = _TAG.sub("", html.unescape(match.group(3)))
         if (number < 3 or number >= len(matches) - 4) and _CREDIT.search(raw):
             continue
         annotations = re.findall(r"\[([^\]]+)\]", raw)
-        raw = re.sub(r"\[[^\]]*\]|\([^)]*\)|(?m:^\s*[-–—]?\s*\*[^*\n]+\*\s*$)", "", raw)
-        # A scanned "1" is often followed by a stray space: "1 50 miles".
-        raw = re.sub(r"(?<![\d.,])1 (?=\d{1,3}\b(?! \d))", "1", raw)
-        lines = [re.sub(r"\s+", " ", line).strip() for line in raw.splitlines()]
-        lines = [line for line in lines if re.search(r"\w", line)]      # drops lone "-", "##" and "♪"
-        lines = _uncapitalise_wraps(lines)
-        # "- A long line / that wraps / - Reply" is two speakers, not three.
-        if sum(bool(re.match(r"^[-–—]", line)) for line in lines) >= 2:
-            turns: list[str] = []
-            for line in lines:
-                if turns and not re.match(r"^[-–—]", line):
-                    turns[-1] += " " + line
-                else:
-                    turns.append(line)
-            lines = turns
-        multi = len(lines) > 1 and sum(bool(re.match(r"^[-–—]", line)) for line in lines) >= 2
-        values = lines if multi else [" ".join(lines)]
+        values = []
+        for turn in speaker_turns(match.group(3)):
+            text = re.sub(r"\[[^\]]*\]|\([^)]*\)|(?m:^\s*\*[^*\n]+\*\s*$)", "", "\n".join(turn))
+            # A scanned "1" is often followed by a stray space: "1 50 miles".
+            text = re.sub(r"(?<![\d.,])1 (?=\d{1,3}\b(?! \d))", "1", text)
+            lines = [re.sub(r"\s+", " ", line).strip() for line in text.splitlines()]
+            lines = [line for line in lines if re.search(r"\w", line)]      # drops lone "##" and "♪"
+            if value := " ".join(_uncapitalise_wraps(lines)).strip(" -–—"):
+                values.append(value)
+        multi = len(values) > 1
         for position, value in enumerate(values):
-            value = value.strip(" -–—")
             sung = bool(SONG_MARK.search(value))
             speaker = None
             label = re.match(r"^([A-Z][A-Z0-9 _.'-]{1,28}):\s*(.+)$", value)

@@ -11,7 +11,7 @@ from app.services.subtitles import probe_media
 from app.store import JobStore
 
 HANZI = "1\n00:00:00,500 --> 00:00:01,500\n水壶是蓝色的。\n\n2\n00:00:01,600 --> 00:00:02,600\n梯子在花园里。\n"
-ENGLISH = "1\n00:00:00,500 --> 00:00:01,500\nThe kettle is blue.\n\n2\n00:00:01,600 --> 00:00:02,600\nThe ladder is in the café garden,\nyou know.\n"
+ENGLISH = "1\n00:00:00,500 --> 00:00:01,500\nThe kettle is blue.\n\n2\n00:00:01,600 --> 00:00:02,600\nThe ladder is in the café garden,\nyou know.\n\n3\n00:00:02,700 --> 00:00:02,900\nIs it?\n- It is.\n"
 
 try:
     review.mkvmerge()
@@ -37,6 +37,7 @@ def shelf(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "store", store)
     monkeypatch.setattr(main, "reviewer", review.Reviewer(store))
 
+
     def make(name="Invented [film].mkv", **options):
         original, english = films / name, work / "Invented.en.srt"
         inputs = ["-f", "lavfi", "-i", "testsrc=s=160x120:r=10:d=3", "-f", "lavfi", "-i", "sine=f=300:d=3", "-f", "lavfi", "-i", "sine=f=500:d=3"]
@@ -49,7 +50,7 @@ def shelf(tmp_path, monkeypatch):
         exports = {}
         for kind, _ in review.STUDY_TRACKS:
             exports[kind] = str(work / f"{kind}.srt")
-            Path(exports[kind]).write_text(HANZI.replace("。", f"。{kind}"), encoding="utf-8")
+            Path(exports[kind]).write_text(HANZI.replace("。", f"。{kind}") + '\n3\n00:00:02,700 --> 00:00:02,900\n<font color="#F5E6A3">shuǐhú</font>\n', encoding="utf-8")
         dub, preview = work / "dubbed.mkv", work / "preview.mp4"
         review.make_pending(lambda *args: ffmpeg(*args[1:]), original, work / "mix.flac", exports, dub, "Chinese")
         seen = []
@@ -92,6 +93,7 @@ def test_a_pending_video_has_only_the_dub_and_four_subtitle_tracks(shelf):
     part = shelf.client.get("/api/jobs/one/preview", headers={"Range": "bytes=0-99"})
     assert part.status_code == 206 and len(part.content) == 100
     captions = shelf.client.get("/api/jobs/one/captions/pinyin_only").text
+    assert "<c.pinyin>shuǐhú</c>" in captions and "font" not in captions
     assert captions.startswith("WEBVTT\n") and "00:00:00.500 --> 00:00:01.500" in captions
     assert [item["kind"] for item in shelf.client.get("/api/jobs/one").json()["captions"]] == ["study", "pinyin", "srt", "pinyin_only"]
 
@@ -127,6 +129,9 @@ def test_approving_adds_the_dub_and_deletes_only_after_confirmation(shelf, name)
     assert not (shelf.work / "dub-as-original.mka").exists()
     assert streams[1]["disposition"]["default"] and not any(item["disposition"]["default"] for item in streams[3:])
     assert "The ladder is in the café garden, you know." in [text for _, text in review._subtitle_cards(result, 5)[0]]
+    english = (shelf.work / "original-subtitles.srt").read_text(encoding="utf-8")
+    assert "café garden, you know.\n" in english and "- Is it?\n- It is.\n" in english
+    assert (shelf.work / "Invented.en.srt").read_bytes() == ENGLISH.encode("cp1252")      # the person's own file
     assert shelf.step("confirm")[0].status_code == 409
 
 

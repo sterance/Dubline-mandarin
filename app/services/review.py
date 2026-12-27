@@ -21,7 +21,7 @@ from app.config import settings
 from app.services import mandarin, output as saving
 from app.services.languages import iso2
 from app.services.qc import DUB_TRACK_MARKER
-from app.services.subtitles import looks_english, parse_srt, probe_media
+from app.services.subtitles import looks_english, normalize_sidecar, parse_srt, probe_media, subtitle_letters, write_clean_srt
 
 # Export name, and what the track is called in players.
 STUDY_TRACKS = (("study", "Hanzi + Pinyin + English"), ("pinyin", "Hanzi + Pinyin"), ("srt", "Hanzi"), ("pinyin_only", "Pinyin"))
@@ -197,6 +197,17 @@ def subtitle_charset(path: Path) -> str:
         return "UTF-8"
     except UnicodeDecodeError:
         return "CP1252"
+
+
+def tidy_subtitles(original: Path, folder: Path) -> Path:
+    """The original subtitles with a line break only where the speaker changes; the file itself is not touched.
+
+    A file whose words would not survive that exactly is used as it is.
+    """
+    readable = normalize_sidecar(original, folder / "original-subtitles-converted.srt")
+    tidy = write_clean_srt(readable, folder / "original-subtitles.srt")
+    letters = subtitle_letters(tidy)
+    return tidy if letters and letters == subtitle_letters(readable) else original
 
 
 def _tracks(program: str, path: Path) -> list[dict]:
@@ -419,6 +430,7 @@ class Reviewer:
                 raise CannotMerge("The pending video has no dub in it")
             wanted = sound_format(original, track, int(dub["channels"]))
             convert_dub(pending, wanted, sound, report(0, 15, "Converting the dub to the original's audio format"))
+            english = tidy_subtitles(english, sound.parent)
             merge(original, pending, sound, english, merged, report(15, 45, "Adding the dub and subtitles to a copy of the original"))
             checks = check_merged(original, pending, sound, wanted, english, merged, report(60, 40, "Checking the new file against the original"))
             failed = [item["name"] for item in checks if not item["passed"]]

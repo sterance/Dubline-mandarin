@@ -20,6 +20,7 @@ from app.config import settings
 from app.services import output as saving
 from app.services.languages import SUPPORTED_TARGETS, normalize_language
 from app.services.pipeline import PipelineWorker, inspect_system
+from app.services.mandarin import SUBTITLE_COLOURS
 from app.services.review import CannotMerge, Reviewer, subtitle_tracks
 from app.services.subtitles import audio_streams, media_duration, normalize_sidecar, parse_srt, probe_media, read_text, subtitle_streams
 from app.store import JobStore
@@ -406,6 +407,9 @@ def captions(job_id: str, kind: Literal["study", "pinyin", "srt", "pinyin_only"]
     if not path.is_file():
         raise HTTPException(404, "Those subtitles were not made for this project")
     text = re.sub(r"(\d\d:\d\d:\d\d),(\d\d\d)", r"\1.\2", read_text(path))
+    # Browsers ignore <font>: flow.css gives these names the same colours.
+    for name, colour in SUBTITLE_COLOURS.items():
+        text = re.sub(rf'<font color="{colour}">(.*?)</font>', rf"<c.{name}>\1</c>", text, flags=re.IGNORECASE)
     return Response("WEBVTT\n\n" + text, media_type="text/vtt; charset=utf-8")
 
 

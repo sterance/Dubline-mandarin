@@ -11,6 +11,8 @@ import re
 from collections import deque
 from statistics import median
 
+from app.services.subtitles import on_one_card, shown_together
+
 HANZI = r"\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff"
 _HANZI = re.compile(f"[{HANZI}]")
 # IndexTTS pronunciation markup, e.g. 银<行|HANG2>
@@ -184,17 +186,8 @@ def pinyin_line(text: str) -> str:
     return output.strip()
 
 
-def _wrap(text: str, width: int, breaks: str) -> str:
-    """Split an over-long subtitle line in two near the middle, preferably at punctuation."""
-    if len(text) <= width:
-        return text
-    middle = len(text) / 2
-    points = [i + 1 for i, char in enumerate(text[:-1]) if char in breaks]
-    near = [i for i in points if abs(i - middle) <= len(text) * 0.25]
-    if not near:
-        near = [i + 1 for i, char in enumerate(text[:-1]) if char == " "] or [round(middle)]
-    cut = min(near, key=lambda i: abs(i - middle))
-    return text[:cut].rstrip() + "\n" + text[cut:].lstrip()
+# Soft enough to read for an hour. English keeps the player's own colour.
+SUBTITLE_COLOURS = {"hanzi": "#B5E3B0", "pinyin": "#F5E6A3"}
 
 
 def study_cards(cues: list[dict]) -> list[dict]:
@@ -203,8 +196,15 @@ def study_cards(cues: list[dict]) -> list[dict]:
     Lines where the original sound was kept have no Mandarin audio, so they get no card.
     A cue holding several sentences becomes several cards when both languages agree on
     the sentence count; otherwise it stays whole so the translation remains correct.
+    Two people who share a card in the original share one here too, each on their own line.
     """
     cards: list[dict] = []
+    together: list[list[int]] = []         # the lines on each shared card
+    for index, cue in enumerate(cues):
+        if cue.get("shared_cards") and str(cue.get("english") or "").strip() and not cue.get("nonverbal_filler"):
+            group = next((group for group in together if all(on_one_card(cues[other], cue) for other in group)), None)
+            together.append([index]) if group is None else group.append(index)
+    shared = {index: group for group in together if len(group) > 1 for index in group}
     for index, cue in enumerate(cues):
         marked = str(cue.get("spoken_text") or "")
         shown = str(cue.get("english") or "").strip()
@@ -220,19 +220,33 @@ def study_cards(cues: list[dict]) -> list[dict]:
         chinese_parts = [part.strip() for part in _SENTENCE.findall(marked) if part.strip()]
         english_parts = [part.strip() for part in re.split(r"(?<=[.!?…])[\"”']*\s+(?=[\"“'A-Z0-9])", english) if part.strip()]
         weights = [max(1, syllables(part)) for part in chinese_parts]
-        if not (1 < len(chinese_parts) == len(english_parts)) or (end - start) * min(weights) / sum(weights) < 0.7:
+        if index in shared or not (1 < len(chinese_parts) == len(english_parts)) or (end - start) * min(weights) / sum(weights) < 0.7:
             chinese_parts, english_parts, weights = [marked], [english], [1]
         cursor = start
         for chinese, original, weight in zip(chinese_parts, english_parts, weights):
             finish = cursor + (end - start) * weight / sum(weights)
             cards.append({"start": cursor, "end": finish, "hanzi": strip_markup(chinese),
-                          "pinyin": pinyin_line(chinese), "english": original})
+                          "pinyin": pinyin_line(chinese), "english": original, "group": shared.get(index, [index])[0]})
             cursor = finish
-    return cards
+    joined: list[list[dict]] = []
+    places: dict[int, list[dict]] = {}
+    for card in cards:
+        group = card.pop("group")
+        if group in places:
+            places[group].append(card)
+        else:
+            joined.append([card])
+            if group in shared:
+                places[group] = joined[-1]
+    return [{"start": min(card["start"] for card in people), "end": max(card["end"] for card in people),
+             **{field: shown_together([card[field] for card in people]) for field in ("hanzi", "pinyin", "english")}}
+            for people in joined]
 
 
 def render_cards(cards: list[dict], fields: tuple[str, ...]) -> list[dict]:
-    widths = {"hanzi": (22, "，。！？；：、"), "pinyin": (64, ",.!?;:"), "english": (56, ",.!?;:")}
+    """The chosen languages one under another, each in its colour. The player wraps long lines itself."""
+    def coloured(field: str, line: str) -> str:
+        return f'<font color="{SUBTITLE_COLOURS[field]}">{line}</font>' if field in SUBTITLE_COLOURS else line
     return [{"start": card["start"], "end": card["end"],
-             "text": "\n".join(_wrap(card[field], *widths[field]) for field in fields if card.get(field))}
+             "text": "\n".join(coloured(field, line) for field in fields for line in str(card.get(field) or "").splitlines())}
             for card in cards]

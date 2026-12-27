@@ -52,8 +52,9 @@ Drop in any video file (with optional sidecar subtitles), select your workflow p
 
 ### 2. Review
 Every finished dub goes to the output folder and is **pending**. It has the dub as its only audio track; a Chinese dub has four
-subtitle tracks (hanzi + pinyin + English, hanzi + pinyin, hanzi, pinyin). Watch it on the project's page, then:
-- **Approve:** the dub is converted from its lossless master to the codec, bit rate, sample rate and channels of the original soundtrack. MKVToolNix then adds it, your subtitle file and the generated subtitles to a copy of the original, whose own tracks are not re-encoded.
+subtitle tracks (hanzi + pinyin + English, hanzi + pinyin, hanzi, pinyin). Hanzi is green, pinyin is yellow, and a line break
+always means that another person is speaking. Watch it on the project's page, then:
+- **Approve:** the dub is converted from its lossless master to the codec, bit rate, sample rate and channels of the original soundtrack. MKVToolNix then adds it, your subtitles (with tidied line breaks) and the generated subtitles to a copy of the original, whose own tracks are not re-encoded.
   The copy is compared with the original (picture, audio, subtitles, chapters, length). If it passes, you confirm before the old
   original is deleted. A drive without a Recycle Bin, such as a network drive, deletes permanently; the page says so first.
 - **Reject:** the pending video goes to the Recycle Bin.
@@ -175,6 +176,8 @@ top of your own `.env`, which is never changed.
 - Line lengths and speaking speed are planned in syllables, and the speed is calibrated from the first few takes.
 - Exports add `dub.pinyin.srt` (characters + pinyin), `dub.pinyin_only.srt` and `dub.study.srt` (characters + pinyin + original line).
 - The pronunciation glossary takes IndexTTS markup, e.g. `银行` → `银<行|HANG2>`. It fixes the voice and the pinyin together.
+- A new speaker on a card is recognised by a dash on any line, a change of text colour, `NAME:` or `>>`, and gets a separate line
+  in the dub. Every other line break is treated as a space.
 - An English subtitle file is the script: its wording is used exactly and only its timing is measured from the audio.
   Speech is recognised only when the file's times do not fit, to correct offsets, frame-rate differences and re-cuts,
   or to ignore a file for the wrong video. Without subtitles, speech recognition writes the lines.

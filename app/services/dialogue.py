@@ -6,6 +6,7 @@ import numpy as np
 import soundfile as sf
 
 from app.config import settings
+from app.services.subtitles import on_one_card
 
 
 def build_adaptive_dialogue(primary: Path, recovery: Path, cues: list[dict], output: Path,
@@ -254,6 +255,7 @@ def merge_into_utterances(cues: list[dict], max_gap: float = 1.2, max_seconds: f
             previous is not None
             and previous.get("speaker_id") == cue.get("speaker_id")
             and not cue.get("overlapping_speech") and not previous.get("overlapping_speech")
+            and not on_one_card(previous, cue)
             and bool(cue.get("translation_is_target")) == bool(previous.get("translation_is_target"))
             and gap is not None and gap <= max_gap
             and float(cue["end"]) - float(previous["start"]) <= max_seconds
@@ -298,6 +300,8 @@ def merge_into_utterances(cues: list[dict], max_gap: float = 1.2, max_seconds: f
                 previous[key] = round(min(values), 3)
         if cue.get("subtitle_end") is not None:
             previous["subtitle_end"] = cue["subtitle_end"]
+        if cue.get("shared_cards"):
+            previous["shared_cards"] = [*previous.get("shared_cards", []), *cue["shared_cards"]]
         previous["merged_from"].append(int(cue.get("id", 0)))
     for number, item in enumerate(merged, 1):
         item["id"] = number

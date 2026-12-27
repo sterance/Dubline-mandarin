@@ -319,6 +319,14 @@ body {
   background: #000b;
 }
 
+.review-card video::cue(.hanzi) {
+  color: #b5e3b0;
+}
+
+.review-card video::cue(.pinyin) {
+  color: #f5e6a3;
+}
+
 .review-tools {
   display: flex;
   align-items: center;
