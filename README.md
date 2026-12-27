@@ -46,9 +46,11 @@ Drop in any video file (with optional sidecar subtitles), select your workflow p
 ## How to Use
 
 ### 1. Ingesting Media
-- **Choose video**, then **Choose subtitles** (`.srt`, `.ass`, `.ssa`, `.vtt`). Both are required: the dub is translated from the
-  words in the subtitle file. The buttons open a file window, so use a browser on the PC that runs Dubline.
-- For several videos at once, each subtitle file's name must start with its video's name (`Film.mkv`, `Film.en.srt`).
+- **Choose video** picks one or more videos. The English subtitles are found by name, as Bazarr saves them: `Film.mkv` needs
+  `Film.en.srt` in the same folder. The page warns when it is missing; the dub is translated from its words, so it is required.
+- **Add a folder to the queue** adds every such pair in a folder and its subfolders, after showing how many there are. Videos that
+  are already dubbed, or already in the project list, are left out.
+- The buttons open a file window, so use a browser on the PC that runs Dubline.
 
 ### 2. Review
 Every finished dub goes to the output folder and is **pending**. It has the dub as its only audio track; a Chinese dub has four

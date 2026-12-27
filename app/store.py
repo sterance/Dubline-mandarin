@@ -127,7 +127,7 @@ class JobStore:
             "processing_started_at", "active_run_started_at", "active_processing_seconds", "milestone",
             "cue_count", "cue_revision", "log_revision", "current_cue", "output_size",
             "error", "control", "options", "media", "qc", "eta", "throughput",
-            "media_selection", "review",
+            "media_selection", "review", "input_path",
         )
         select = ", ".join(f"json_extract(payload, '$.{field}') AS {field}" for field in fields)
         with self._connect() as db:
@@ -150,7 +150,7 @@ class JobStore:
 
     def recover_interrupted(self) -> list[str]:
         pending = []
-        for job in self.list_summaries(1000):
+        for job in reversed(self.list_summaries(1000)):          # the longest waiting first, as they were queued
             if job.get("status") in {"queued", "processing"}:
                 if job.get("control") == "cancel":
                     self.update(job["id"], status="cancelled", stage="Cancelled", control=None)

@@ -1,5 +1,5 @@
 const $ = (selector) => document.querySelector(selector);
-const state = { videos: [], subtitles: [], canBrowse: false, playing: null, jobs: [], activeId: null, activeJob: null, polling: null, cuePage: 1 };
+const state = { videos: [], canBrowse: false, playing: null, jobs: [], activeId: null, activeJob: null, polling: null, cuePage: 1 };
 
 document.addEventListener('DOMContentLoaded', () => {
   bindUI(); loadSystem(); loadOutput(); loadJobs();
@@ -8,7 +8,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 function bindUI() {
   $('#chooseVideo').onclick = chooseVideos;
-  $('#chooseSubtitles').onclick = chooseSubtitles;
+  $('#addFolder').onclick = addFolder;
   $('#startDub').onclick = startDub;
   $('#changeFolder').onclick = changeFolder;
   $('#newJob').onclick = showCreate;
@@ -43,27 +43,19 @@ async function loadSystem() {
   } catch { $('#systemState').querySelector('span').textContent = 'Local service unavailable'; }
 }
 
-function subtitlesFor(video) {
-  // One video takes the one file chosen for it; several are matched by name, so "Film.en.srt" belongs to "Film.mkv".
-  const stem = video.name.replace(/\.[^.]+$/, '').toLowerCase();
-  const found = state.videos.length === 1 ? state.subtitles : state.subtitles.filter(file => file.name.toLowerCase().startsWith(stem));
-  return found.length === 1 ? found[0] : null;
-}
-
 function showSelection() {
   const { videos } = state;
   $('#selection').classList.toggle('hidden', !videos.length);
-  $('#selection').innerHTML = videos.map((video, index) => { const subtitles = subtitlesFor(video); return `<div class="selection"><div class="file-icon">▶</div><div><strong>${escapeHtml(video.name)}</strong><span>${formatBytes(video.size)}</span><span class="${subtitles ? '' : 'missing'}">${subtitles ? escapeHtml(subtitles.name) : (state.subtitles.length ? 'No single subtitle file matches this video by name' : 'Subtitles still needed')}</span></div><button data-index="${index}" aria-label="Remove ${escapeHtml(video.name)}">×</button></div>`; }).join('');
+  $('#selection').innerHTML = videos.map((video, index) => `<div class="selection"><div class="file-icon">▶</div><div><strong>${escapeHtml(video.name)}</strong><span>${formatBytes(video.size)}</span><span class="${video.has_subtitles ? '' : 'missing'}">${video.has_subtitles ? escapeHtml(video.subtitles) : `No subtitles found, so it cannot be dubbed. This file must be beside the video: ${escapeHtml(video.subtitles)}`}</span></div><button data-index="${index}" aria-label="Remove ${escapeHtml(video.name)}">×</button></div>`).join('');
   $('#selection').querySelectorAll('button').forEach(button => button.onclick = () => {
     state.videos.splice(Number(button.dataset.index), 1);
-    if (!state.videos.length) state.subtitles = [];
     $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = '';
     showSelection();
     if (state.videos.length) probePicked().catch(error => toast(error.message));
   });
-  $('#chooseSubtitles').disabled = !videos.length;
-  $('#startDub').disabled = !videos.length || !videos.every(subtitlesFor);
-  $('#startDub').firstChild.textContent = videos.length > 1 ? `Dub ${videos.length} videos ` : 'Dub the video ';
+  const ready = videos.filter(video => video.has_subtitles).length;
+  $('#startDub').disabled = !ready;
+  $('#startDub').firstChild.textContent = ready > 1 ? `Dub ${ready} videos ` : 'Dub the video ';
 }
 
 function options() {
@@ -77,45 +69,61 @@ function options() {
   };
 }
 
-async function pick(kind, beside) {
-  return (await api('/api/pick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, beside }) })).files;
+async function pick(kind) {
+  return api('/api/pick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind }) });
 }
 
 async function chooseVideos() {
   try {
-    const videos = await pick('video');
-    if (!videos.length) return;
-    state.videos = videos; state.subtitles = [];
+    const { files } = await pick('video');
+    if (!files.length) return;
+    state.videos = files;
     showSelection(); await probePicked();
   } catch (error) { toast(error.message); }
 }
 
-async function chooseSubtitles() {
-  try {
-    const subtitles = await pick('subtitles', state.videos[0].path);
-    if (!subtitles.length) return;
-    if (state.videos.length === 1 && subtitles.length > 1) return toast('Choose one subtitle file for this video.');
-    state.subtitles = subtitles; showSelection();
-  } catch (error) { toast(error.message); }
+function queueVideo(video, jobOptions) {
+  return api('/api/jobs/local', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: video.path, options: jobOptions }) });
 }
 
 async function startDub() {
   const button = $('#startDub'); button.disabled = true;
   try {
-    let job; const count = state.videos.length;
-    while (state.videos.length) {
-      const video = state.videos[0], subtitles = subtitlesFor(video), jobOptions = options();
+    let job; const ready = state.videos.filter(video => video.has_subtitles), several = state.videos.length > 1;
+    for (const video of ready) {
+      const jobOptions = options();
       // The track picker describes the first file, so a batch chooses its tracks automatically.
-      if (count > 1) jobOptions.audio_stream_index = null;
-      job = await api('/api/jobs/local', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: video.path, subtitles: subtitles.path, options: jobOptions }) });
+      if (several) jobOptions.audio_stream_index = null;
+      job = await queueVideo(video, jobOptions);
       // Forget each one as it is queued, so trying again after an error does not queue it twice.
-      if (state.videos.length > 1) state.subtitles = state.subtitles.filter(file => file !== subtitles); else state.subtitles = [];
-      state.videos.shift();
+      state.videos = state.videos.filter(item => item !== video);
     }
     $('#audioTrackRow').classList.add('hidden'); $('#audioTrack').innerHTML = '';
-    state.activeId = job.id; showJob(job); await loadJobs(); toast(`${count} video${count === 1 ? '' : 's'} queued.`);
+    const left = state.videos.length;
+    state.activeId = job.id; showJob(job); await loadJobs(); toast(`${ready.length} video${ready.length === 1 ? '' : 's'} queued.${left ? ` ${left} without subtitles left out.` : ''}`);
   } catch (error) { toast(error.message); }
   showSelection();
+}
+
+async function addFolder() {
+  const button = $('#addFolder'), label = button.textContent; button.disabled = true; button.textContent = 'Looking for videos…';
+  try {
+    const { files, left_out: leftOut, cancelled } = await pick('batch');
+    if (cancelled) return;
+    const others = Object.entries(leftOut).map(([why, count]) => `${count} ${why}`).join(', ');
+    if (!files.length) return toast(`Nothing to add from this folder${others ? `: ${others}` : ', it has no videos'}.`);
+    if (!confirm(`Add ${files.length} video${files.length === 1 ? '' : 's'} to the queue?${others ? `\n\nLeft out: ${others}.` : ''}\n\nFirst: ${files[0].name}\nLast: ${files[files.length - 1].name}`)) return;
+    const refused = [], jobOptions = { ...options(), audio_stream_index: null };
+    for (const [index, video] of files.entries()) {
+      button.textContent = `Adding ${index + 1} of ${files.length}…`;
+      // One unusable file must not keep the rest out of the queue.
+      try { await queueVideo(video, jobOptions); } catch (error) { refused.push(`${video.name}: ${error.message}`); }
+    }
+    await loadJobs();
+    if (refused.length) alert(`${files.length - refused.length} of ${files.length} videos queued. Not added:\n\n${refused.join('\n')}`);
+    else toast(`${files.length} video${files.length === 1 ? '' : 's'} queued.`);
+  } catch (error) { toast(error.message); }
+  finally { button.disabled = !state.canBrowse; button.textContent = label; }
 }
 
 async function loadOutput() {
@@ -125,7 +133,7 @@ async function loadOutput() {
     showFolder(output.folder);
     $('#changeFolder').classList.toggle('hidden', !output.can_browse);
     if (!output.can_browse) $('#picker p').textContent = 'Files can only be chosen in a browser on the PC that runs Dubline';
-    $('#chooseVideo').disabled = !output.can_browse;
+    $('#chooseVideo').disabled = $('#addFolder').disabled = !output.can_browse;
   } catch { /* The system status line already reports a missing service. */ }
 }
 
@@ -134,7 +142,7 @@ function showFolder(folder) { $('#outputFolder').innerHTML = escapeHtml(folder).
 async function changeFolder(event) {
   event.preventDefault();
   try {
-    const { folder } = await api('/api/pick', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'folder' }) });
+    const { folder } = await pick('folder');
     showFolder(folder);
   } catch (error) { toast(error.message); }
 }
@@ -169,7 +177,7 @@ async function loadJobs() {
 function renderJobList() {
   const list = $('#jobList');
   if (!state.jobs.length) { list.innerHTML = '<div class="list-empty">No projects yet</div>'; return; }
-  list.innerHTML = state.jobs.map(job => { const mark = ({ added: '✓', rejected: '×', pending: '●', merged: '●' })[job.review?.state] || (['complete', 'needs_review'].includes(job.status) ? '✓' : '▶'); return `<button class="job-item ${job.id === state.activeId ? 'active' : ''}" data-id="${job.id}"><span class="job-thumb">${mark}</span><span><strong>${escapeHtml(job.filename)}</strong><small>${labelStatus(job)} · ${relativeTime(job.updated_at)}</small></span><i style="--p:${Number(job.progress) || 0}"></i></button>`; }).join('');
+  list.innerHTML = state.jobs.map(job => { const mark = ({ added: '✓', rejected: '×', pending: '●', merged: '●' })[job.review?.state] || (['complete', 'needs_review'].includes(job.status) ? '✓' : '▶'); return `<button class="job-item ${job.id === state.activeId ? 'active' : ''}" data-id="${job.id}" title="${escapeHtml(job.filename)}"><span class="job-thumb">${mark}</span><span><strong>${escapeHtml(job.filename)}</strong><small>${labelStatus(job)} · ${relativeTime(job.updated_at)}</small></span><i style="--p:${Number(job.progress) || 0}"></i></button>`; }).join('');
   list.querySelectorAll('.job-item').forEach(button => button.onclick = async () => {
     state.activeId = button.dataset.id;
     try { state.activeJob = await api(`/api/jobs/${state.activeId}`); showJob(state.activeJob); }

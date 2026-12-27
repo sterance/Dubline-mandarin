@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import json
 import sys
-import tkinter
-from tkinter import filedialog
 
-KINDS = {
-    "video": ("Choose the video", "Videos", "*.mkv *.mp4 *.mov *.avi *.webm *.m4v *.ts *.mts *.m2ts *.mpeg *.mpg *.wmv *.mxf *.vob *.3gp"),
-    "subtitles": ("Choose its original subtitles", "Subtitles", "*.srt *.ass *.ssa *.vtt"),
-}
+VIDEO_TYPES = (".mkv", ".mp4", ".mov", ".avi", ".webm", ".m4v", ".ts", ".mts", ".m2ts", ".mpeg", ".mpg", ".wmv", ".mxf", ".vob", ".3gp")
+FOLDERS = {"folder": "Choose the output folder", "batch": "Choose a folder of videos to add to the queue"}
 
 
 def main() -> None:
+    import tkinter                               # here, so the server can read the list above without it
+    from tkinter import filedialog
     kind, start = sys.argv[1], sys.argv[2] or None
     try:                                         # sharp text on scaled displays
         import ctypes
@@ -23,12 +21,12 @@ def main() -> None:
     root = tkinter.Tk()
     root.withdraw()
     root.attributes("-topmost", True)            # otherwise it opens behind the browser
-    if kind == "folder":
-        chosen = filedialog.askdirectory(parent=root, title="Choose the output folder", initialdir=start)
+    if kind in FOLDERS:
+        chosen = filedialog.askdirectory(parent=root, title=FOLDERS[kind], initialdir=start)
         paths = [chosen] if chosen else []
     else:
-        title, name, patterns = KINDS[kind]
-        paths = list(filedialog.askopenfilenames(parent=root, title=title, initialdir=start, filetypes=[(name, patterns)]))
+        patterns = " ".join("*" + suffix for suffix in VIDEO_TYPES)
+        paths = list(filedialog.askopenfilenames(parent=root, title="Choose the video", initialdir=start, filetypes=[("Videos", patterns)]))
     root.destroy()
     sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(paths, ensure_ascii=False))

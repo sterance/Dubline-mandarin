@@ -211,7 +211,7 @@ def main() -> None:
     ap.add_argument("--subtitle-mode", default="auto", choices=["auto", "embedded", "sidecar", "speech"])
     ap.add_argument("--audio-mode", default="separate", choices=["separate", "duck", "replace"])
     ap.add_argument("--emotion-mode", default="auto", choices=["auto", "source", "text", "neutral"])
-    ap.add_argument("--subtitles", help="with --remote-path: the server-side subtitle file (required there)")
+    ap.add_argument("--subtitles", help="with --remote-path: the server-side subtitle file (default: Film.en.srt beside Film.mkv)")
     ap.add_argument("--preset", default="cinema", choices=["cinema", "broadcast", "web", "preserve"],
                     help="mastering loudness preset")
     ap.add_argument("--engine", default="indextts", choices=["indextts", "preview"])
@@ -265,8 +265,6 @@ def main() -> None:
             upload(client, job, [p.resolve() for p in args.files])
             job = client.json("POST", f"/api/jobs/{job['id']}/finalize")
     elif args.remote_path:
-        if not args.subtitles:
-            ap.error("--remote-path also needs --subtitles")
         job = client.json("POST", "/api/jobs/local", {"path": args.remote_path, "subtitles": args.subtitles, "options": options})
         print(f"Job {job['id']} created from server-side file {args.remote_path}")
     else:

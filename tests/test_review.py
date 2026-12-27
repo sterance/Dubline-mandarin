@@ -254,16 +254,20 @@ def test_a_job_needs_a_video_and_its_original_subtitles(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "store", JobStore(tmp_path / "data" / "jobs.sqlite3"))
     monkeypatch.setattr(main.worker, "submit", lambda _: None)
     saving.set_output_folder(tmp_path / "电影")
-    film, english, chinese, empty = (tmp_path / name for name in ("Film.mkv", "any name.srt", "dub.srt", "empty.srt"))
-    film.write_bytes(b"x"); english.write_text(ENGLISH, encoding="utf-8"); chinese.write_text(HANZI, encoding="utf-8"); empty.write_text("")
+    film, english = tmp_path / "Film [x264][AAC 1.0].mkv", tmp_path / "Film [x264][AAC 1.0].en.srt"
+    film.write_bytes(b"x"); (tmp_path / "Film.en.srt").write_text(ENGLISH, encoding="utf-8")
     client = TestClient(main.app)
 
-    def start(subtitles, **options):
-        return client.post("/api/jobs/local", json={"path": str(film), "subtitles": subtitles and str(subtitles), "options": options})
-    for subtitles, reason in ((None, "as well"), (empty, "no readable dialogue"), (chinese, "already in Chinese"), (film, ".srt")):
-        reply = start(subtitles)
+    def start(**options):
+        return client.post("/api/jobs/local", json={"path": str(film), "options": options})
+    # Only the file named after the video counts, and it has to be usable.
+    for words, reason in ((None, english.name), ("", "no readable dialogue"), (HANZI, "already in Chinese")):
+        if words is not None:
+            english.write_text(words, encoding="utf-8")
+        reply = start()
         assert reply.status_code == 400 and reason in reply.json()["detail"]
-    reply = start(english)
+    english.write_text(ENGLISH, encoding="utf-8")
+    reply = start()
     assert reply.status_code == 200, reply.text
     assert "input_path" not in reply.json() and "original_fingerprint" not in reply.json()
     job = main.store.get(reply.json()["id"])

@@ -55,7 +55,7 @@ def check_writable(folder: Path) -> None:
 
 # --- Windows file dialogs ---------------------------------------------------------------
 
-def ask(kind: Literal["video", "subtitles", "folder"], start: Path | None = None) -> list[str]:
+def ask(kind: Literal["video", "folder", "batch"], start: Path | None = None) -> list[str]:
     """Show a file dialog on this PC. Runs in its own process because Tk needs a main thread."""
     if not _dialog.acquire(blocking=False):
         raise CannotSave("A file window is already open. It may be behind the browser.")

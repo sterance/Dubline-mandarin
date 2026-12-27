@@ -75,7 +75,7 @@
         <div class="quick-grid">
           <article><span>01</span>
             <h3>Choose the source</h3>
-            <p>Choose a video, then its original subtitles. Both are needed.</p>
+            <p>Choose a video, or add a whole folder to the queue. The English subtitles are found by name.</p>
           </article>
           <article><span>02</span>
             <h3>Start</h3>
@@ -109,20 +109,21 @@
               data-search="supported file format container video mkv mp4 mov avi webm mxf vob">
               <summary><span>Which files can I use?</span><i></i></summary>
               <div>
-                <p>A video such as MKV, MP4, MOV, AVI, WebM, MPEG, WMV, MXF, VOB, MTS/M2TS or 3GP, together with its
-                  original subtitles as SRT, ASS, SSA or VTT.</p>
+                <p>A video such as MKV, MP4, MOV, AVI, WebM, MPEG, WMV, MXF, VOB, MTS/M2TS or 3GP, with its
+                  English subtitles beside it as an SRT file.</p>
               </div>
             </details>
             <details class="faq-item" id="add-subtitles"
               data-search="subtitle sidecar srt ass ssa vtt required several batch">
-              <summary><span>Why do I need to provide subtitles?</span><i></i></summary>
+              <summary><span>Where do the subtitles come from?</span><i></i></summary>
               <div>
-                <p>The words of the dub come from the subtitle file, so nothing is misheard. Choose the original
-                  subtitles, not ones Dubline made: a file that is already in Chinese is refused for a Chinese dub.</p>
+                <p>The words of the dub come from the subtitle file, so nothing is misheard. Dubline
+                  takes the file next to the video with the same name and .en.srt at the end, as Bazarr saves it: Film.mkv
+                  needs Film.en.srt. The page warns when it is missing, and the video cannot be dubbed without it.</p>
                 <p>Dubline always takes the file to be English and never guesses words from the sound. If the file belongs
-                  to another video, the project stops and says so. Start a new project with the right file.</p>
-                <p>For several videos at once, each subtitle file’s name must start with the name of its video, such as
-                  Film.mkv and Film.en.srt.</p>
+                  to another video, the project stops and says so. Replace the file, then start a new project.</p>
+                <p>“Add a folder to the queue” adds every video that has its subtitle file, subfolders included, after
+                  showing how many there are. Videos that are already dubbed or already in the project list are left out.</p>
               </div>
             </details>
             <details class="faq-item" id="large-files"

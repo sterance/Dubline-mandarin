@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import settings
-from app.services import output as saving
+from app.services import output as saving, sources
 from app.services.languages import SUPPORTED_TARGETS, normalize_language
 from app.services.pipeline import PipelineWorker, inspect_system
 from app.services.mandarin import SUBTITLE_COLOURS
@@ -60,8 +60,7 @@ class MediaProbeRequest(BaseModel):
 
 
 class PickRequest(BaseModel):
-    kind: Literal["video", "subtitles", "folder"]
-    beside: str | None = None
+    kind: Literal["video", "folder", "batch"]
 
 
 class MediaTrackSelection(BaseModel):
@@ -139,7 +138,7 @@ async def system_status():
 
 @app.get("/api/jobs")
 async def list_jobs():
-    return [public_job(item) for item in store.list_summaries(limit=50)]
+    return [public_job(item) for item in store.list_summaries(limit=1000)]
 
 
 def on_this_pc(request: Request) -> bool:
@@ -157,14 +156,31 @@ def pick_files(spec: PickRequest, request: Request):
     if not on_this_pc(request):
         raise HTTPException(403, "Files can only be picked from a browser on the PC that runs Dubline")
     try:
-        chosen = saving.ask(spec.kind, saving.output_folder() if spec.kind == "folder" else Path(spec.beside).parent if spec.beside else None)
+        chosen = saving.ask(spec.kind, saving.output_folder() if spec.kind == "folder" else None)
         if spec.kind == "folder":
             folder = saving.set_output_folder(Path(chosen[0])) if chosen else saving.output_folder()
             return {"folder": str(folder)}
     except saving.CannotSave as exc:
         raise HTTPException(409, str(exc)) from exc
-    paths = [Path(item) for item in chosen]
-    return {"files": [{"path": str(path), "name": path.name, "size": path.stat().st_size} for path in paths if path.is_file()]}
+    if spec.kind == "batch":
+        return folder_for_queue(Path(chosen[0])) if chosen else {"files": [], "left_out": {}, "cancelled": True}
+    return {"files": [picked(Path(item)) for item in chosen if Path(item).is_file()]}
+
+
+def picked(video: Path) -> dict:
+    subtitles = sources.subtitles_for(video)
+    return {"path": str(video), "name": video.name, "size": video.stat().st_size,
+            "subtitles": subtitles.name, "has_subtitles": subtitles.is_file()}
+
+
+def folder_for_queue(folder: Path) -> dict:
+    """What a folder would add to the queue. A video waiting, being dubbed or waiting for review is not added twice."""
+    def taken(job: dict) -> bool:
+        return job["status"] in {"queued", "processing", "paused"} or (
+            job["status"] == "complete" and (job["review"] or {}).get("state") not in {"rejected", "added"})
+    queued = {os.path.normcase(job["input_path"]) for job in store.list_summaries(limit=1000) if job["input_path"] and taken(job)}
+    videos, left_out = sources.pairs_in(folder, queued)
+    return {"files": [picked(video) for video in videos], "left_out": {why: len(found) for why, found in left_out.items()}}
 
 
 @app.post("/api/media/probe")
@@ -326,9 +342,11 @@ async def create_local_job(spec: LocalJobCreate):
     options = normalized_options(spec.options)
     check_output(options)
     # The words come from the subtitles, so there is no dub without them. Only the evaluation script asks for speech instead.
-    if not spec.subtitles and options["subtitle_mode"] != "speech":
-        raise HTTPException(400, "Choose the video's original subtitles as well")
     subtitles = Path(spec.subtitles).expanduser().resolve() if spec.subtitles else None
+    if not subtitles and options["subtitle_mode"] != "speech":
+        subtitles = sources.subtitles_for(source)
+        if not subtitles.is_file():
+            raise HTTPException(400, f"No English subtitles were found: {subtitles.name} must be beside the video")
     if subtitles:
         check_subtitles(subtitles, options["target_language"])
     job_id = uuid.uuid4().hex[:12]
