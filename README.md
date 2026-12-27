@@ -61,6 +61,9 @@ always means that another person is speaking. Watch it on the project's page, th
   original is deleted. A drive without a Recycle Bin, such as a network drive, deletes permanently; the page says so first.
 - **Reject:** the pending video goes to the Recycle Bin.
 
+The trash button beside a cancelled, rejected or completed run (or the one at the top of the list, for all of them) permanently
+deletes its working files and performance logs from this PC, after you confirm. It never touches your own videos or a network drive.
+
 `.\setup.ps1 -OnlyMkvToolNix` fetches just the portable MKVToolNix into `vendor\mkvtoolnix`.
 
 ### 3. Audio Mastering Targets

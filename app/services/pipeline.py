@@ -192,6 +192,7 @@ class PipelineWorker:
         self.data_root = data_root
         self.jobs: queue.Queue[str | None] = queue.Queue()
         self.thread: threading.Thread | None = None
+        self.running: str | None = None          # until its last file is written, also after it is cancelled
         self.stopping = threading.Event()
 
     def start(self) -> None:
@@ -221,9 +222,11 @@ class PipelineWorker:
             job_id = self.jobs.get()
             if job_id is None:
                 break
+            self.running = job_id
             try:
                 run_pipeline(job_id, self.store)
             finally:
+                self.running = None
                 self.jobs.task_done()
 
 

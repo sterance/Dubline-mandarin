@@ -127,7 +127,7 @@ class JobStore:
             "processing_started_at", "active_run_started_at", "active_processing_seconds", "milestone",
             "cue_count", "cue_revision", "log_revision", "current_cue", "output_size",
             "error", "control", "options", "media", "qc", "eta", "throughput",
-            "media_selection", "review", "input_path",
+            "media_selection", "review", "input_path", "output_path",
         )
         select = ", ".join(f"json_extract(payload, '$.{field}') AS {field}" for field in fields)
         with self._connect() as db:

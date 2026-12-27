@@ -17,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.config import settings
-from app.services import output as saving, sources
+from app.services import cleanup, output as saving, sources
 from app.services.languages import SUPPORTED_TARGETS, normalize_language
 from app.services.pipeline import PipelineWorker, inspect_system
 from app.services.mandarin import SUBTITLE_COLOURS
@@ -75,6 +75,7 @@ def safe_name(name: str) -> str:
 
 def public_job(job: dict) -> dict:
     result = copy.deepcopy(job)
+    result["can_trash"] = cleanup.removable(job)
     result.pop("input_path", None)
     result.pop("folder", None)
     result.pop("original_fingerprint", None)
@@ -394,14 +395,18 @@ async def control_job(job_id: str, action: Literal["pause", "resume", "cancel"])
 
 
 @app.delete("/api/jobs/{job_id}")
-async def delete_job(job_id: str):
+def delete_job(job_id: str):
+    """Trash a run: its local files first, so a file still in use never becomes one that nothing on the page shows."""
     job = store.get_or_404(job_id)
-    if job["status"] == "processing":
-        raise HTTPException(409, "Cancel the running job before removing it")
-    folder = Path(job.get("folder", ""))
+    if not cleanup.removable(job):
+        raise HTTPException(409, "Only a cancelled, rejected or completed run can be trashed")
+    if worker.running == job_id:
+        raise HTTPException(409, f"{job['filename']} is still stopping. Try again in a moment")
+    try:
+        cleanup.remove_files(job, DATA, [item for item in store.list_summaries(limit=1000) if item["id"] != job_id])
+    except cleanup.CannotRemove as exc:
+        raise HTTPException(409, str(exc)) from exc
     store.delete(job_id)
-    if folder.is_dir() and DATA in folder.parents:
-        shutil.rmtree(folder, ignore_errors=True)
     return {"deleted": True}
 
 

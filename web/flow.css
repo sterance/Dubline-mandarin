@@ -279,6 +279,52 @@ body {
   cursor: not-allowed;
 }
 
+.job-row {
+  position: relative;
+}
+
+.job-row.can-trash .job-item {
+  padding-right: 42px;
+}
+
+.trash-button {
+  width: 27px;
+  height: 27px;
+  padding: 5px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.trash-button:hover {
+  background: #252930;
+  color: #ff8a75;
+}
+
+.trash-button svg {
+  display: block;
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rail-heading .trash-button {
+  margin: 0 6px 0 auto;
+}
+
+.job-row .trash-button {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
 .selection .missing {
   color: var(--orange);
 }

@@ -12,6 +12,7 @@ function bindUI() {
   $('#startDub').onclick = startDub;
   $('#changeFolder').onclick = changeFolder;
   $('#newJob').onclick = showCreate;
+  $('#trashAll').onclick = () => trash(state.jobs.filter(job => job.can_trash));
   $('#backButton').onclick = showCreate;
   $('#mobileJobs').onclick = () => $('#rail').classList.toggle('open');
   $('#pauseButton').onclick = () => control('pause');
@@ -176,14 +177,37 @@ async function loadJobs() {
 
 function renderJobList() {
   const list = $('#jobList');
+  $('#trashAll').classList.toggle('hidden', !state.jobs.some(job => job.can_trash));
   if (!state.jobs.length) { list.innerHTML = '<div class="list-empty">No projects yet</div>'; return; }
-  list.innerHTML = state.jobs.map(job => { const mark = ({ added: '✓', rejected: '×', pending: '●', merged: '●' })[job.review?.state] || (['complete', 'needs_review'].includes(job.status) ? '✓' : '▶'); return `<button class="job-item ${job.id === state.activeId ? 'active' : ''}" data-id="${job.id}" title="${escapeHtml(job.filename)}"><span class="job-thumb">${mark}</span><span><strong>${escapeHtml(job.filename)}</strong><small>${labelStatus(job)} · ${relativeTime(job.updated_at)}</small></span><i style="--p:${Number(job.progress) || 0}"></i></button>`; }).join('');
+  list.innerHTML = state.jobs.map(job => { const mark = ({ added: '✓', rejected: '×', pending: '●', merged: '●' })[job.review?.state] || (['complete', 'needs_review'].includes(job.status) ? '✓' : '▶'); return `<div class="job-row ${job.can_trash ? 'can-trash' : ''}"><button class="job-item ${job.id === state.activeId ? 'active' : ''}" data-id="${job.id}" title="${escapeHtml(job.filename)}"><span class="job-thumb">${mark}</span><span><strong>${escapeHtml(job.filename)}</strong><small>${labelStatus(job)} · ${relativeTime(job.updated_at)}</small></span><i style="--p:${Number(job.progress) || 0}"></i></button>${job.can_trash ? `<button class="trash-button" data-trash="${job.id}" title="Trash this run" aria-label="Trash ${escapeHtml(job.filename)}">${$('#trashAll').innerHTML}</button>` : ''}</div>`; }).join('');
+  list.querySelectorAll('[data-trash]').forEach(button => button.onclick = () => trash(state.jobs.filter(job => job.id === button.dataset.trash)));
   list.querySelectorAll('.job-item').forEach(button => button.onclick = async () => {
     state.activeId = button.dataset.id;
     try { state.activeJob = await api(`/api/jobs/${state.activeId}`); showJob(state.activeJob); }
     catch (error) { toast(error.message); }
     $('#rail').classList.remove('open');
   });
+}
+
+async function trash(jobs) {
+  if (!jobs.length || state.trashing) return;
+  const counts = {};
+  jobs.forEach(job => { counts[labelStatus(job)] = (counts[labelStatus(job)] || 0) + 1; });
+  const what = jobs.length === 1 ? `Trash this run?\n\n${jobs[0].filename}\n${labelStatus(jobs[0])}`
+    : `Trash ${jobs.length} runs?\n\n${Object.entries(counts).map(([label, count]) => `${label}: ${count}`).join('\n')}`;
+  if (!confirm(`${what}\n\nWorking files and logs on this PC are deleted permanently. Your own videos and subtitles are not touched, and dubs already added to them stay.`)) return;
+  state.trashing = true;
+  const problems = [];
+  try {
+    if (jobs.some(job => job.id === state.activeId)) showCreate();
+    for (const [index, job] of jobs.entries()) {
+      if (jobs.length > 1) toast(`Trashing ${index + 1} of ${jobs.length}…`);
+      try { await api(`/api/jobs/${job.id}`, { method: 'DELETE' }); } catch (error) { problems.push(error.message); }
+    }
+  } finally { state.trashing = false; }
+  await loadJobs();
+  if (problems.length) alert(`${jobs.length - problems.length} of ${jobs.length} trashed.\n\n${problems.join('\n')}`);
+  else toast(`${jobs.length} run${jobs.length === 1 ? '' : 's'} trashed.`);
 }
 
 function showCreate() {
