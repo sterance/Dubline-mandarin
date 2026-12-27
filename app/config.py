@@ -6,6 +6,8 @@ Every tunable Dubline reads lives here as a field whose name is the lower-case
 form of the environment variable (``DUB_WORKDIR`` -> ``settings.dub_workdir``).
 Real environment variables win over ``.env``; relative paths are resolved
 against the project root so a checked-in ``.env`` works from any cwd.
+``run.ps1`` names a quality in ``DUBLINE_QUALITY``; ``.env.<quality>`` then wins over
+``.env``, which is only ever read and keeps what is personal, such as the token.
 
 The isolated model workers that run in *other* virtual environments (Qwen ASR,
 pyannote, Qwen-TTS, MuseTalk) cannot import pydantic, so the server exports the
@@ -288,7 +290,12 @@ class Settings(BaseSettings):
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    return Settings()
+    files = [BASE_DIR / ".env"]
+    if quality := os.environ.get("DUBLINE_QUALITY", "").strip():
+        files.append(BASE_DIR / f".env.{quality}")          # a later file wins
+        if not files[-1].is_file():
+            raise RuntimeError(f"There is no quality called '{quality}': {files[-1]} is missing")
+    return Settings(_env_file=files)
 
 
 def settings_from(environment: dict[str, str]) -> Settings:

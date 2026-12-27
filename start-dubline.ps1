@@ -1,5 +1,9 @@
+# Starts Dubline and opens it in the browser. -Full and -Turbo choose the quality, as in run.ps1.
+[CmdletBinding()]
 param(
-    [switch]$NoBrowser
+    [switch]$NoBrowser,
+    [switch]$Full,
+    [switch]$Turbo
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,7 +26,7 @@ if (-not (Test-Path -LiteralPath $RunScript)) {
 }
 
 if (Test-DublineReady) {
-    Write-Host "Dubline is already running." -ForegroundColor Green
+    Write-Host "Dubline is already running, at the quality it was started with." -ForegroundColor Green
     if (-not $NoBrowser) {
         Start-Process $AppUrl
     }
@@ -55,7 +59,7 @@ if (-not $NoBrowser) {
 
 try {
     Set-Location -LiteralPath $ProjectRoot
-    & $RunScript
+    & $RunScript -Full:$Full -Turbo:$Turbo
     if ($LASTEXITCODE -ne 0) {
         throw "Dubline stopped with exit code $LASTEXITCODE"
     }

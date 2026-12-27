@@ -166,6 +166,10 @@ Copy-Item .env.mandarin-12gb .env    # optional: Mandarin / animation / 12 GB pr
 `setup.ps1` clones IndexTTS, installs a CUDA build of `llama-cpp-python` (falling back to CPU) and stops at the first
 step that fails. Open your browser at **`http://127.0.0.1:8000`**.
 
+`.\run.ps1` dubs at middle quality. `.\run.ps1 -Full` turns on every check and rewrite, which takes many times longer, and
+`.\run.ps1 -Turbo` is the fastest and roughest. The settings are in `.env.middle`, `.env.full` and `.env.turbo`; they are used on
+top of your own `.env`, which is never changed.
+
 ### Mandarin dubs
 
 - Line lengths and speaking speed are planned in syllables, and the speed is calibrated from the first few takes.

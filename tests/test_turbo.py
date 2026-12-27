@@ -27,6 +27,24 @@ def shortcuts(monkeypatch, request):
     return request.param
 
 
+def test_the_chosen_quality_is_used_on_top_of_the_own_settings(tmp_path, monkeypatch):
+    from app import config
+    for name in ("HF_TOKEN", "DUB_WORKDIR", "DUB_VOICE_BEAMS", "DUB_VOICE_BATCH", "DUBLINE_QUALITY"):
+        monkeypatch.delenv(name, raising=False)
+    own = f"HF_TOKEN=invented\nDUB_WORKDIR={tmp_path.as_posix()}/work\nDUB_VOICE_BEAMS=5\n"
+    (tmp_path / ".env").write_text(own); (tmp_path / ".env.middle").write_text("DUB_VOICE_BEAMS=3\nDUB_VOICE_BATCH=8\n")
+    monkeypatch.setattr(config, "BASE_DIR", tmp_path)
+    load = config.get_settings.__wrapped__
+    assert (load().dub_voice_beams, load().dub_voice_batch) == (5, 1)
+    monkeypatch.setenv("DUBLINE_QUALITY", "middle")
+    chosen = load()
+    assert (chosen.dub_voice_beams, chosen.dub_voice_batch, chosen.dub_workdir.name) == (3, 8, "work")
+    monkeypatch.setenv("DUBLINE_QUALITY", "best")
+    with pytest.raises(RuntimeError, match="no quality called 'best'"):
+        load()
+    assert (tmp_path / ".env").read_text() == own
+
+
 def test_full_quality_takes_no_shortcuts():
     def switches(name):
         lines = (BASE_DIR / f".env.{name}").read_text(encoding="utf-8").splitlines()
