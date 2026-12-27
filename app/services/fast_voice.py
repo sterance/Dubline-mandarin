@@ -13,6 +13,7 @@ import numpy as np
 
 from app.config import settings
 from app.services import mandarin
+from app.services.worker_profile import mark
 
 RATE = 22_050
 FRAMES_PER_CODE = 1.72 * 256 / RATE        # seconds of sound per decoded frame, as the model lays it out
@@ -66,9 +67,38 @@ def longest_answer(text: str) -> int:
     return min(1500, round((mandarin.syllables(text) / 2 + 3.0) * 25))      # 25 codes make one second
 
 
+class CardMemory:
+    """Keeps the work inside the graphics card's own memory.
+
+    Windows raises no error when the card is full: it quietly moves the rest to ordinary memory, and
+    everything becomes many times slower. With a limit at what is really free, PyTorch first gives up
+    its leftovers and then says that the work does not fit, so that it can be made smaller.
+    """
+
+    def __init__(self, device):
+        self.card = str(device).startswith("cuda")
+
+    def keep_within(self) -> None:
+        """Drop the leftovers of earlier work, and allow what is free now: other programs use the card too."""
+        if self.card:
+            import torch
+            torch.cuda.empty_cache()
+            room = torch.cuda.memory_reserved() + torch.cuda.mem_get_info()[0]
+            torch.cuda.set_per_process_memory_fraction(min(1.0, room / torch.cuda.get_device_properties(0).total_memory))
+
+    def no_limit(self) -> None:
+        if self.card:
+            import torch
+            torch.cuda.empty_cache()
+            torch.cuda.set_per_process_memory_fraction(1.0)
+
+
 class GroupVoice:
     def __init__(self, model):
         self.model = model
+        self.memory = CardMemory(model.device)
+        self.too_much = float("inf")             # lines × length of the smallest group that did not fit
+        self.split = self.overflowed = 0         # how often that happened, for the performance log
         self.voices: dict[str, dict] = {}
         self.deliveries: dict[str, tuple] = {}
 
@@ -168,15 +198,42 @@ class GroupVoice:
         wave = model.bigvgan(mel[:, :, voice["mel"].size(-1):].float()).squeeze()
         return torch.clamp(wave, -1.0, 1.0).float().cpu().numpy()
 
+    def _anyway(self, work: Callable):
+        """Do something that cannot be made smaller, even if it is slow because the card is full."""
+        import torch
+        try:
+            return work()
+        except torch.cuda.OutOfMemoryError:
+            pass                                 # retried outside, where the failed attempt's memory is released
+        self.overflowed += 1
+        self.memory.no_limit()
+        try:
+            return work()
+        finally:
+            self.memory.keep_within()
+
+    def fitting(self, rows: list[dict]) -> int:
+        """How many of these rows to voice together, going by the groups that did not fit so far."""
+        count, longest = min(len(rows), settings.dub_voice_batch), max(row["limit"] for row in rows)
+        while count > 1 and count * longest >= self.too_much:
+            count -= 1
+        return count
+
     def _speak(self, rows: list[dict], language: str, again: bool = True) -> None:
         """Fill in row["codes"]; a group that does not fit in memory is split."""
         import torch
-        try:
-            produced = self.codes(rows, language)
-        except torch.cuda.OutOfMemoryError:
-            torch.cuda.empty_cache()
-            if len(rows) == 1:
-                raise
+        produced = None
+        if len(rows) == 1:
+            produced = self._anyway(lambda: self.codes(rows, language))
+        else:
+            try:
+                produced = self.codes(rows, language)
+            except torch.cuda.OutOfMemoryError:
+                pass                             # as above: split only once its memory is released
+        if produced is None:
+            self.split += 1
+            self.too_much = min(self.too_much, len(rows) * max(row["limit"] for row in rows))
+            self.memory.keep_within()
             middle = len(rows) // 2
             self._speak(rows[:middle], language, again); self._speak(rows[middle:], language, again)
             return
@@ -188,33 +245,44 @@ class GroupVoice:
 
     def synthesize(self, items: list[dict], language: str, done: Callable[[dict, float], None]) -> list[dict]:
         """Voice ``items`` into their ``raw`` files. Returns the few this method could not voice."""
+        try:
+            return self._synthesize(items, language, done)
+        finally:
+            self.memory.no_limit()
+            mark("voicing memory", groups_split=self.split, steps_too_big_for_the_card=self.overflowed)
+
+    def _synthesize(self, items: list[dict], language: str, done: Callable[[dict, float], None]) -> list[dict]:
         import soundfile as sf
         import torch
         unfinished = []
         with torch.inference_mode():
             for members in groups([mandarin.syllables(item["text"]) for item in items], settings.dub_voice_batch):
+                self.memory.keep_within()
                 rows = []
                 for index in members:
-                    voice = self.voice(str(items[index]["reference"]))
-                    delivery = self.delivery(items[index], voice)
+                    voice = self._anyway(lambda: self.voice(str(items[index]["reference"])))
+                    delivery = self._anyway(lambda: self.delivery(items[index], voice))
                     rows += [{"item": index, "tokens": tokens, "voice": voice, "delivery": delivery,
                               "limit": longest_answer(items[index]["text"])}
                              for tokens in self.parts(items[index]["text"], language)]
-                for start in range(0, len(rows), settings.dub_voice_batch):
-                    self._speak(rows[start:start + settings.dub_voice_batch], language)
+                left = rows
+                while left:
+                    count = self.fitting(left)
+                    self._speak(left[:count], language)
+                    left = left[count:]
                 for index in members:
                     item, own = items[index], [row for row in rows if row["item"] == index]
                     if not own or any(row["codes"] is None for row in own):
                         unfinished.append(item)
                         continue
-                    decoded = [self.model.semantic_codec.decode(row["codes"]) for row in own]
+                    decoded = [self._anyway(lambda: self.model.semantic_codec.decode(row["codes"])) for row in own]
                     pauses = PAUSE * (len(own) - 1)
                     natural = sum(value.shape[1] for value in decoded) * FRAMES_PER_CODE
                     factor = fitted_factor(natural, max(0.1, float(item["target"]) - pauses))
                     pieces = []
                     for value, row in zip(decoded, own):
                         pieces += [np.zeros(round(PAUSE * RATE), np.float32)] if pieces else []
-                        pieces.append(self.sound(value, row["voice"], factor))
+                        pieces.append(self._anyway(lambda: self.sound(value, row["voice"], factor)))
                     raw = Path(item["raw"])
                     raw.parent.mkdir(parents=True, exist_ok=True)
                     partial = raw.with_name(raw.stem + ".partial.wav")
