@@ -9,6 +9,7 @@ from app.services.pipeline import SAMPLE_RATE, render_timeline
 from app.services.dialogue import merge_into_utterances
 from app.services.early_translation import merge_by_sentence
 from app.services.subtitles import clean_cards, parse_srt, same_words, write_srt
+from app.store import JobStore
 
 SRT = """1
 00:00:01,000 --> 00:00:03,000
@@ -173,3 +174,56 @@ def test_cards_after_the_end_of_the_video_are_dropped():
     cards = [{"start": 1.0, "end": 3.0, "text": "inside"}, {"start": 18.0, "end": 21.0, "text": "runs over"},
              {"start": 19.0, "end": 23.0, "text": "mostly after"}, {"start": 30.0, "end": 31.0, "text": "credits"}]
     assert [(card["text"], card["end"]) for card in pipeline.within_film(cards, 20.0)] == [("inside", 3.0), ("runs over", 20.0)]
+
+
+# --- the file decides the words ---------------------------------------------------------
+
+def dub_lines(tmp_path, monkeypatch, text, heard=None, name="invented.srt", **options):
+    """The lines a job would dub. ``heard``: what speech recognition finds, when it may be asked at all."""
+    script = tmp_path / name
+    script.write_text(text, encoding="utf-8")
+    logs = []
+    monkeypatch.setattr(settings, "dub_align_subtitles", True)
+    monkeypatch.setattr(pipeline, "audio_duration", lambda path: 60.0)
+    monkeypatch.setattr(subtitle_script, "align_cards", lambda cards, *a: speak(cards, 30.0 if heard else 0.0))
+    monkeypatch.setattr(pipeline, "transcribe_long_audio",
+                        lambda *a, **k: [{"words": heard}] if heard else pytest.fail("speech recognition was used"))
+    return pipeline.build_cues(tmp_path / "film.mkv", tmp_path / "audio.flac", tmp_path, {"sidecars": [str(script)]}, {"streams": []},
+                               {"source_language": "auto", "target_language": "Chinese", "audio_mode": "replace", "subtitle_mode": "sidecar", **options},
+                               lambda: None, lambda *a: None, logs.append)
+
+
+@pytest.mark.parametrize("words", ["Vamos, Pepe!", "D'oh! Hmm... Barney?", "The ladder is behind the shed."])
+@pytest.mark.parametrize("mode", ["sidecar", "auto", "embedded"])
+def test_the_words_are_the_files_whatever_they_look_like(tmp_path, monkeypatch, words, mode):
+    lines, note = dub_lines(tmp_path, monkeypatch, f"1\n00:00:01,000 --> 00:00:04,000\n{words}\n", subtitle_mode=mode)
+    assert [line["source"] for line in lines] == [words] and "invented.srt" in note
+    assert lines[0]["source_language"] == "English" and lines[0]["source_is_subtitle"]
+
+
+def test_a_file_for_another_video_stops_the_job(tmp_path, monkeypatch):
+    heard = [{"word": f"otherword{n}", "start": n * .3, "end": n * .3 + .2} for n in range(150)]
+    with pytest.raises(pipeline.SubtitleProblem, match="does not belong to this video"):
+        dub_lines(tmp_path, monkeypatch, SRT, heard)
+    # With too little speech to judge by, the file is trusted.
+    lines, _ = dub_lines(tmp_path, monkeypatch, SRT, heard[:20])
+    assert len(lines) == 4
+
+
+@pytest.mark.parametrize("text", ["", "no times in here", "1\n00:50:00,000 --> 00:50:02,000\nFar after the end.\n"])
+def test_an_unusable_file_is_never_replaced_by_listening(tmp_path, monkeypatch, text):
+    with pytest.raises(pipeline.SubtitleProblem, match="nothing was dubbed"):
+        dub_lines(tmp_path, monkeypatch, text)
+
+
+def test_the_page_shows_the_plain_message(tmp_path, monkeypatch):
+    store = JobStore(tmp_path / "jobs.sqlite3")
+    store.create({"id": "one", "filename": "Invented.mkv", "folder": str(tmp_path / "one"), "input_path": str(tmp_path / "Invented.mkv"),
+                  "status": "queued", "stage": "", "progress": 0, "options": {}, "logs": []})
+    monkeypatch.setattr(pipeline, "inspect_system", lambda: {"cuda": True})
+
+    def refuse(path):
+        raise pipeline.SubtitleProblem("The subtitle file does not belong to this video.")
+    monkeypatch.setattr(pipeline, "probe_media", refuse)
+    pipeline.run_pipeline("one", store)
+    assert store.get("one")["error"] == "The subtitle file does not belong to this video." and store.get("one")["status"] == "error"

@@ -21,7 +21,7 @@ from app.config import settings
 from app.services import mandarin, output as saving, subtitle_sync
 from app.services.languages import iso2
 from app.services.qc import DUB_TRACK_MARKER
-from app.services.subtitles import (clean_cards, looks_english, media_duration, normalize_sidecar, parse_srt, probe_media, same_words, within_film,
+from app.services.subtitles import (clean_cards, media_duration, normalize_sidecar, parse_srt, probe_media, same_words, within_film,
                                     write_srt)
 
 # Export name, and what the track is called in players.
@@ -240,13 +240,12 @@ def merge(original: Path, pending: Path, sound: Path, english: Path, output: Pat
     order += [(3, 0)]
     order += [(0, item["id"]) for item in first if item["type"] not in ("video", "audio")]
     order += [(1, 0)] + [(2, item["id"]) for item in dub if item["type"] == "subtitles"]
-    language = "eng" if looks_english(_cards_of(english)) else "und"
     not_default = [part for item in dub if item["type"] == "subtitles" for part in ("--default-track-flag", f"{item['id']}:0")]
     process = subprocess.Popen(
         [program, "--ui-language", "en", "--output-charset", "UTF-8", "--gui-mode", "-o", str(output),
          str(original),
-         "--sub-charset", f"0:{subtitle_charset(english)}", "--language", f"0:{language}",
-         "--track-name", "0:" + ("English (original)" if language == "eng" else "Original"), "--default-track-flag", "0:0", str(english),
+         "--sub-charset", f"0:{subtitle_charset(english)}", "--language", "0:eng",
+         "--track-name", "0:English (original)", "--default-track-flag", "0:0", str(english),
          "--no-video", "--no-audio", "--no-chapters", "--no-global-tags", "--no-attachments", *not_default, str(pending),
          "--no-global-tags", "--default-track-flag", "0:0", str(sound),
          "--track-order", ",".join(f"{file}:{track}" for file, track in order)],
@@ -259,12 +258,6 @@ def merge(original: Path, pending: Path, sound: Path, english: Path, output: Pat
             notes.append(found.group(1).strip())
     if process.wait() not in (0, 1):            # 1 means it finished with warnings; the checks below decide
         raise CannotMerge("MKVToolNix could not write the file: " + (" ".join(notes)[-300:] or "no reason given"))
-
-
-def _cards_of(path: Path) -> list[dict]:
-    if path.suffix.lower() == ".srt":
-        return parse_srt(path)
-    return [{"text": text} for _, text in _subtitle_cards(path, 1, subtitle_charset(path))[0]]
 
 
 def _fingerprints(path: Path, kind: str, decoded: bool) -> list[str]:

@@ -33,7 +33,7 @@ from app.services.speakers import analyze_speakers, score_speaker_similarity
 from app.services.visual_speakers import build_face_registry, register_visual_speakers
 from app.services.lipsync import apply_selective_lipsync
 from app.services.subtitles import (
-    assign_subtitles_to_speech, audio_streams, choose_audio, choose_embedded, extract_embedded, looks_english, media_duration, normalize_sidecar,
+    audio_streams, choose_audio, choose_embedded, extract_embedded, media_duration, normalize_sidecar,
     parse_srt, probe_media, subtitle_streams,
     within_film, write_srt,
 )
@@ -324,7 +324,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         for warning in audio_warnings:
             log(f"Audio-track warning: {warning}")
 
-        if settings.dub_detect_language:
+        if settings.dub_detect_language and not job.get("sidecars"):      # with English subtitles, English is spoken
             listening = step(2.5, 3, "Identifying the spoken language")
             with gpu_stage(folder, "Whisper language identification", checkpoint, minimum_free_mb=2500):
                 detection = detect_language(source, int(working_audio["index"]), duration, folder, checkpoint,
@@ -1274,9 +1274,10 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                      active_processing_seconds=round(active_seconds(), 1), active_run_started_at=None)
         log("Job cancelled; intermediate files were kept until removal")
     except Exception as exc:
-        store.update(job_id, status="error", stage="Needs attention", error=f"{type(exc).__name__}: {exc}", control=None,
+        problem = str(exc) if isinstance(exc, SubtitleProblem) else f"{type(exc).__name__}: {exc}"
+        store.update(job_id, status="error", stage="Needs attention", error=problem, control=None,
                      active_processing_seconds=round(active_seconds(), 1), active_run_started_at=None)
-        log(f"Pipeline stopped: {type(exc).__name__}: {exc}")
+        log(f"Pipeline stopped: {problem}")
     finally:
         _run_context.checkpoint = None
         if early:
@@ -1290,17 +1291,22 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             pass                                 # measuring must never decide how a run ends
 
 
+class SubtitleProblem(RuntimeError):
+    """The chosen subtitle file cannot be used. The message is written for the person who chose it."""
+
+
 def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, options: dict,
                checkpoint: Callable, update: Callable, log: Callable) -> tuple[list[dict], str]:
+    """The lines to dub. With a subtitle file, its English words are the script and nothing else ever is."""
     mode = options.get("subtitle_mode", "auto")
     sidecars = [Path(path) for path in job.get("sidecars", [])]
     sidecars += [Path(item["path"]) for item in job.get("uploads", []) if item.get("kind") == "subtitle"]
+    supplied = bool(sidecars) and mode != "speech"
     sidecars = [path for path in sidecars if path.is_file() and path.suffix.lower() != ".idx"]
     embedded = choose_embedded(subtitle_streams(probe), options.get("subtitle_stream_index"))
     selected: Path | None = None
-    language = None
     source_label = ""
-    if mode in {"auto", "sidecar"} and sidecars:
+    if supplied:
         def sidecar_rank(path: Path) -> tuple:
             label = path.stem.lower()
             unwanted = any(marker in label for marker in
@@ -1320,42 +1326,28 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
                 log(f"{candidate.name} contained no readable dialogue cards; trying the next subtitle source")
             except subprocess.CalledProcessError:
                 log(f"Could not read {candidate.name}; trying the next subtitle source")
-    if selected is None and mode in {"auto", "embedded"} and embedded:
+        if selected is None:
+            raise SubtitleProblem("The subtitle file could not be read, so nothing was dubbed. "
+                                  "Start a new project with another copy of this video's subtitles.")
+    elif mode in {"auto", "embedded"} and embedded:
         try:
             selected = extract_embedded(source, embedded, folder / "selected-subtitles.srt")
-            language = embedded.get("language")
-            source_label = f"Embedded subtitles · {embedded.get('title')} ({language})"
+            source_label = f"Embedded subtitles · {embedded.get('title')} ({embedded.get('language')})"
         except subprocess.CalledProcessError:
             log("The embedded subtitle track is image-based or unreadable; using speech recognition")
     parsed = parse_srt(selected) if selected else []
     (folder / "source-language.txt").write_text(str(options.get("source_language", "auto")), encoding="utf-8")
     song_marks = singing.music_marks(selected) if selected and parsed else []
-    if (parsed and str(options.get("source_language", "auto")) == "English" and looks_english(parsed, language)):
+    if parsed:
         lines, script_note = cues_from_script(parsed, audio, folder, options, song_marks, checkpoint, update, log)
-        if lines:
-            return lines, f"{source_label} · {script_note}"
-    if parsed:
-        parsed, song_marks = synchronise_subtitles(parsed, song_marks, audio, folder, options,
-                                                   checkpoint, update, log, (26, 28))
-        if not parsed:
-            source_label = ""
+        return lines, f"{source_label} · {script_note}"
+    # Only without any subtitles: the evaluation script asks for speech instead.
     checkpoint()
-    cues = transcribe_long_audio(audio, folder, options.get("whisper_model", "turbo"), checkpoint, update,
-                                 subtitle_hints=parsed)
-    # Subtitles can only stand in for the dub text when the target is English:
-    # looks_english() is the only language detector we have for subtitle text.
-    if parsed and str(options.get("target_language", "English")) == "English" and looks_english(parsed, language):
-        reconciled = reconcile_subtitles_with_asr(parsed, cues)
-        keep_songs(reconciled, folder, song_marks, checkpoint, log,
-                   options.get("audio_mode") == "replace")
-        return reconciled, source_label + " · word-aligned to source speech"
-    if parsed:
-        assign_subtitles_to_speech(parsed, cues)
-        log("The subtitle wording is attached as translation evidence and ASR supplies word timing")
+    cues = transcribe_long_audio(audio, folder, options.get("whisper_model", "turbo"), checkpoint, update)
     keep_songs(cues, folder, song_marks, checkpoint, log,
                options.get("audio_mode") == "replace")
     engine = cues[0].get("asr_engine", "Whisper Turbo fallback") if cues else "local ASR"
-    return cues, f"{engine} source transcript" + (f" · guided by {source_label}" if source_label else "")
+    return cues, f"{engine} source transcript"
 
 
 def line_counter() -> Callable[[int], int]:
@@ -1374,7 +1366,7 @@ def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dic
     """Dialogue lines whose wording is the subtitle file's own; the audio only supplies timing.
 
     Speech recognition is used for one thing: finding the offset of a file that does not fit.
-    Returns no lines when the file turns out to belong to a different video.
+    A file that belongs to a different video stops the job: its words must not be dubbed, and guessed ones neither.
     """
     duration = audio_duration(audio)
 
@@ -1397,88 +1389,18 @@ def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dic
         log("The subtitle times do not fit this video; listening once to find the difference")
         parsed, marks = synchronise_subtitles(parsed, marks, audio, folder, options, checkpoint, update, log, (28, 32))
         if not parsed:
-            return [], ""
+            raise SubtitleProblem("The subtitle file does not belong to this video: almost nothing that is said was found in it. "
+                                  "Nothing was dubbed. Start a new project with the subtitles of this video.")
         cards, timed = timed_cards(parsed, 32)
     lines = subtitle_script.lines_from_cards(cards, timed, "English",
                                              str(options.get("target_language", "English")) == "English", duration)
     if not lines:
-        return [], ""
+        raise SubtitleProblem("The subtitle file has no lines within the length of this video, so nothing was dubbed. "
+                              "Start a new project with the subtitles of this video.")
     log(f"The subtitle file is the script: {len(lines)} line(s) use its exact wording; no speech was transcribed for them")
     keep_songs(lines, folder, marks, checkpoint, log,
                options.get("audio_mode") == "replace")
     return lines, "exact wording, timed to the speech" if timed is not None else "exact wording and times"
-
-
-def reconcile_subtitles_with_asr(subtitles: list[dict], asr: list[dict]) -> list[dict]:
-    """Treat subtitle cards as translation evidence and ASR/VAD as speech timing evidence."""
-    words_by_card: dict[int, list[dict]] = {index: [] for index in range(len(subtitles))}
-    for asr_cue in asr:
-        for word in asr_cue.get("words", []):
-            midpoint = (float(word["start"]) + float(word["end"])) / 2
-            distances = []
-            for index, subtitle in enumerate(subtitles):
-                start, end = float(subtitle["start"]), float(subtitle["end"])
-                distance = 0.0 if start <= midpoint <= end else min(abs(midpoint - start), abs(midpoint - end))
-                distances.append((distance, index))
-            distance, index = min(distances) if distances else (999, -1)
-            if distance <= 0.55:
-                words_by_card[index].append(word)
-    result = []
-    for subtitle_index, subtitle in enumerate(subtitles):
-        start, end = float(subtitle["start"]), float(subtitle["end"])
-        matching = [cue for cue in asr if min(end, float(cue["end"])) - max(start, float(cue["start"])) > 0.04]
-        text = subtitle["text"]
-        if matching:
-            confidence = sum(float(cue.get("transcription_confidence", 0.0)) for cue in matching) / len(matching)
-            words = sorted(words_by_card[subtitle_index], key=lambda word: float(word["start"]))
-            if words:
-                speech_start = max(start - 0.5, min(float(word["start"]) for word in words))
-                speech_end = min(end + 0.5, max(float(word["end"]) for word in words))
-                source_text = "".join(str(word.get("word", "")) for word in words).strip()
-            else:
-                speech_start, speech_end = start, end
-                source_text = " ".join(str(cue.get("source", "")) for cue in matching).strip()
-            timing_confidence = min(1.0, 0.55 + confidence * 0.45)
-        else:
-            speech_start, speech_end, source_text, words, timing_confidence = start, end, "", [], 0.25
-        # Full subtitle tracks often contain title cards and character-name
-        # captions.  When local ASR finds no speech or aligned words, concise
-        # display-style text must remain a caption rather than becoming a TTS
-        # line (e.g. "WATERBOYS" or "Suzuki").
-        plain_words = __import__('re').findall(r"[A-Za-zÀ-ÿ0-9']+", text)
-        display_caption = (
-            not matching and not words and 1 <= len(plain_words) <= 6
-            and not __import__('re').search(r"[.!?。！？]", text)
-            and (text.upper() == text or len(plain_words) == 1)
-        )
-        if display_caption:
-            continue
-        result.append({
-            "start": round(speech_start, 3), "end": round(speech_end, 3),
-            "subtitle_start": round(start, 3), "subtitle_end": round(end, 3),
-            "source": source_text or text, "literal_translation": text,
-            "english": text, "adapted_dialogue": text, "words": words,
-            "translation_is_target": True,
-            "source_language": matching[0].get("source_language") if matching else None,
-            "timing_confidence": round(timing_confidence, 3),
-            "transcription_confidence": round(confidence if matching else 0.0, 3),
-            "subtitle_speaker_hint": subtitle.get("subtitle_speaker_hint"),
-            "card_speaker_index": subtitle.get("card_speaker_index", 0),
-            "simultaneous_card": bool(subtitle.get("simultaneous_card")),
-            "nonverbal_annotations": subtitle.get("nonverbal_annotations", []),
-        })
-    # Forced/signs-only English tracks must not suppress ordinary dialogue.
-    for cue in asr:
-        overlap = max((min(float(cue["end"]), float(card["end"])) -
-                       max(float(cue["start"]), float(card["start"])) for card in subtitles), default=0.0)
-        if overlap <= .05:
-            extra = dict(cue)
-            extra.setdefault("english", extra.get("source", ""))
-            extra.setdefault("adapted_dialogue", extra.get("english", ""))
-            extra["subtitle_gap_recovered_by_asr"] = True
-            result.append(extra)
-    result.sort(key=lambda item: (float(item["start"]), int(item.get("card_speaker_index", 0))))
-    return result
 
 
 def video_fps(probe: dict) -> float:

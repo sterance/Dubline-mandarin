@@ -8,20 +8,19 @@ from pathlib import Path
 import numpy as np
 
 from app.services.pipeline import SAMPLE_RATE, render_timeline
-from app.services.pipeline import reconcile_subtitles_with_asr
 from app.services.dialogue import build_adaptive_dialogue
 from app.services.adapter_worker import choose_candidate, hard_line
 from app.services.qc import inspect_cues
 from app.services.qc import edit_distance
 from app.services.audio_fit import fit_audio
-from app.services.subtitles import looks_english, parse_microdvd, parse_srt
+from app.services.subtitles import parse_microdvd, parse_srt
 from app.services.diarization import assign_diarized_speakers
 from app.services.speakers import build_reference_bank
 from app.services.visual_speakers import fuse_visual_speakers
 from app.store import JobStore
 
 
-def test_srt_and_language_detection(tmp_path: Path):
+def test_srt_reading(tmp_path: Path):
     path = tmp_path / "film.srt"
     path.write_text("1\n00:00:01,250 --> 00:00:03,000\n<i>What are you doing?</i>\n\n2\n00:00:04,000 --> 00:00:05,000\nI'm here.\n", encoding="utf-8")
     cues = parse_srt(path)
@@ -29,7 +28,6 @@ def test_srt_and_language_detection(tmp_path: Path):
         {"start": 1.25, "end": 3.0, "text": "What are you doing?"},
         {"start": 4.0, "end": 5.0, "text": "I'm here."},
     ]
-    assert looks_english(cues)
 
 
 def test_microdvd_subtitle_timing(tmp_path: Path):
@@ -81,28 +79,6 @@ def test_adaptive_dialogue_recovers_only_dropped_lines(tmp_path: Path):
     assert summary["recovered_cues"] == 1
     assert cues[0]["dialogue_source"] == "HTDemucs recovery"
     assert cues[1]["dialogue_source"] == "Bandit cinematic"
-
-
-def test_subtitle_cards_use_word_timing_not_long_asr_segment():
-    subtitles = [{"start": 10.0, "end": 12.0, "text": "In lane seven."}]
-    asr = [{"start": 0, "end": 20, "source": "long source", "source_language": "ja",
-            "transcription_confidence": .8,
-            "words": [{"word": "鈴", "start": 10.2, "end": 10.5},
-                      {"word": "木", "start": 10.5, "end": 10.8}]}]
-    cue = reconcile_subtitles_with_asr(subtitles, asr)[0]
-    assert cue["start"] == 10.2 and cue["end"] == 10.8
-    assert cue["source"] == "鈴木"
-    assert cue["literal_translation"] == "In lane seven."
-
-
-def test_unspoken_title_and_name_cards_are_not_synthesized_as_dialogue():
-    subtitles = [
-        {"start": 1.0, "end": 3.0, "text": "WATERBOYS"},
-        {"start": 4.0, "end": 5.0, "text": "Suzuki"},
-        {"start": 6.0, "end": 7.0, "text": "Stop!"},
-    ]
-    cues = reconcile_subtitles_with_asr(subtitles, [])
-    assert [cue["english"] for cue in cues] == ["Stop!"]
 
 
 def test_qc_flags_large_stretch_and_word_mismatch(tmp_path: Path):

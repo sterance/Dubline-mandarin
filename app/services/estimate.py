@@ -37,7 +37,6 @@ class Step:
 # In the order they run. Measured on an RTX 4070 Super at middle quality; the steps that only full quality
 # has are rough. They matter for the first run with new settings and never after it.
 STEPS = (
-    Step("Identifying the spoken language", "run", 20, lambda s: s.dub_detect_language),
     Step("Reading the soundtrack from the video", "film", .0008),
     Step("Separating music and effects", "film", .332, lambda s: s.dub_background and not s.dub_separation),
     Step("Separating dialogue from the film mix", "film", .332, lambda s: s.dub_separation),

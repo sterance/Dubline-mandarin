@@ -4,7 +4,7 @@ import random
 import pytest
 
 from app.services import pipeline, review, singing, subtitle_sync
-from app.services.subtitles import assign_subtitles_to_speech, parse_srt, repair_from_speech, write_srt
+from app.services.subtitles import parse_srt, write_srt
 
 SYLLABLES = "ba ko mi tel ran sho vi lum der pa gri fen ost ul nah wex".split()
 
@@ -54,20 +54,17 @@ def test_good_wrong_and_foreign_subtitles_are_told_apart():
     wrong = [{**card, "text": " ".join(words.pop() for _ in card["text"].split())} for card in cards]
     assert subtitle_sync.measure_sync(wrong, heard)["status"] == "mismatch"
     foreign = [{**card, "text": " ".join("x" + token for token in card["text"].split())} for card in cards]
-    assert subtitle_sync.measure_sync(foreign, heard)["status"] == "unknown"
+    assert subtitle_sync.measure_sync(foreign, heard)["status"] == "mismatch"
     assert subtitle_sync.measure_sync(cards, heard[:10])["status"] in {"ok", "unknown"}
 
 
-@pytest.mark.parametrize("written,heard,expected", [
-    ("Go a way, please.", "Go away please", "Go away, please."),
-    ("I'II teII them.", "I'll tell them", "I'll tell them."),
-    ("They never leam.", "They never learn", "They never learn."),
-    ("Marta: Shut the gate!", "Shut the gate", "Shut the gate!"),
-    ("Listen: they are here.", "Listen they are here", "Listen: they are here."),
-    ("You are late again.", "We are late again", "You are late again."),
-])
-def test_scanning_errors_are_repaired_only_when_the_audio_agrees(written, heard, expected):
-    assert " ".join(repair_from_speech(written.split(), heard.split())) == expected
+def test_a_wrong_file_is_not_saved_by_a_few_everyday_phrases():
+    cards, other = film(), film(seed=2)
+    heard = hear(cards, lambda t: t)
+    # Two sentences of the wrong file happen to be said in this video as well, equally far apart.
+    other[40:42] = [{**card, "start": card["start"] + 3, "end": card["end"] + 3} for card in cards[40:42]]
+    report = subtitle_sync.measure_sync(other, heard)
+    assert report["agreeing"] >= 4 and report["status"] == "mismatch"
 
 
 def test_messy_file(tmp_path):

@@ -109,7 +109,7 @@ Every dub is measured after mixing and brought to a standard loudness with one g
 | **CUDA Out of Memory (OOM)** | Background apps or browser consuming VRAM on 8 GB cards | Close VRAM-heavy applications before starting long feature films. Set `DUB_LLAMA_GPU_LAYERS=20` to offload fewer LLM layers if needed. |
 | **Rubberband Audio Filter Error** | FFmpeg build missing `librubberband` library | Ensure your local FFmpeg installation includes Rubber Band support for audio time-stretching. |
 | **Pyannote Model Download Fails** | Hugging Face gated access requirement | Pyannote models require accepting user conditions on Hugging Face. Generate an access token and place it in `.env` under `HF_TOKEN=your_token`. |
-| **Subtitle Alignment Drifts** | Frame rate mismatch or non-standard timebases | Check that sidecar subtitles match the film's frame rate (23.976 / 24 / 25 / 29.97 fps) or remove the sidecar to let automatic ASR forced-alignment handle timing. |
+| **Subtitle Alignment Drifts** | Frame rate mismatch or non-standard timebases | Check that sidecar subtitles match the film's frame rate (23.976 / 24 / 25 / 29.97 fps). Timing that does not fit is corrected automatically by listening to the video. |
 | **Slow Processing on Long Media** | Working drive I/O bottlenecks | Ensure `DUB_WORKDIR` points to a fast internal NVMe/SSD drive with at least 40 GB free space. |
 
 ---
@@ -178,9 +178,10 @@ top of your own `.env`, which is never changed.
 - The pronunciation glossary takes IndexTTS markup, e.g. `银行` → `银<行|HANG2>`. It fixes the voice and the pinyin together.
 - A new speaker on a card is recognised by a dash on any line, a change of text colour, `NAME:` or `>>`, and gets a separate line
   in the dub. Every other line break is treated as a space.
-- An English subtitle file is the script: its wording is used exactly and only its timing is measured from the audio.
-  Speech is recognised only when the file's times do not fit, to correct offsets, frame-rate differences and re-cuts,
-  or to ignore a file for the wrong video. Without subtitles, speech recognition writes the lines.
+- The English subtitle file is the script: its wording is used exactly and only its timing is measured from the audio.
+  Speech is recognised only when the file's times do not fit, to correct offsets, frame-rate differences and re-cuts.
+  A file for another video, or one that cannot be read, stops the job with a message; words are never guessed instead.
+  Turbo quality does not check the timing, so it does not notice a wrong file.
 - `DUB_SEPARATION=0` takes voice samples, timing and speakers from the untouched soundtrack. Bandit v2 is then used only for the
   music and effects under the dub (`DUB_BACKGROUND=0` for voices only). Lines that are just a shout ("D'oh!") keep the original sound.
 - Songs are detected by ear and keep the original performance (`DUB_SONGS=dub` to change).

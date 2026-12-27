@@ -12,7 +12,7 @@ from app.config import settings
 from app.services import adapter_worker, mandarin
 from app.services.pipeline import write_exports
 from app.services.qc import normalize_words
-from app.services.subtitles import assign_subtitles_to_speech, parse_srt
+from app.services.subtitles import parse_srt
 
 
 # --- speech rate ---------------------------------------------------------------
@@ -104,42 +104,9 @@ def test_numbers():
     assert mandarin.spell_numbers("1999年涨了20%") == "一九九九年涨了百分之二十"
 
 
-# --- subtitles onto speech -----------------------------------------------------------
-
 def speech(start, text, pace=.3):
     words = [{"word": w, "start": start + i * pace, "end": start + i * pace + .25} for i, w in enumerate(text.split())]
     return {"start": start, "end": words[-1]["end"], "source": text, "words": words}
-
-
-def card(start, end, text, **extra):
-    return {"start": start, "end": end, "text": text, **extra}
-
-
-def test_card_spanning_two_speech_cues_is_not_repeated():
-    cues = [speech(1.0, "did you lock the door"), speech(4.0, "because i can hear someone")]
-    assign_subtitles_to_speech([card(1.0, 5.6, "Did you lock the door? Because I can hear someone.")], cues)
-    assert [c["source"] for c in cues] == ["Did you lock the door?", "Because I can hear someone."]
-
-
-def test_two_cards_in_one_cue_and_partial_overlap():
-    cues = [speech(0.0, "put the ladder back in the garage before it rains"), speech(4.0, "i mean it")]
-    assign_subtitles_to_speech([card(0, 1.5, "Put the ladder back"), card(1.55, 5.0, "in the garage before it rains. I mean it!")], cues)
-    assert [c["source"] for c in cues] == ["Put the ladder back in the garage before it rains.", "I mean it!"]
-
-
-def test_paraphrased_card_uses_every_word_once():
-    cues = [speech(0.0, "aaa bbb ccc ddd"), speech(2.0, "eee fff ggg hhh")]
-    text = "Something else entirely, but split sensibly."
-    assign_subtitles_to_speech([card(0, 3.2, text)], cues)
-    assert " ".join(c["source"] for c in cues) == text and all(c["source"] for c in cues)
-
-
-def test_two_speaker_card_and_unsubtitled_speech(tmp_path):
-    srt = tmp_path / "a.srt"
-    srt.write_text("1\n00:00:01,000 --> 00:00:04,000\n- Where are my keys?\n- On the table.\n", encoding="utf-8")
-    cues = [speech(1.0, "where are my keys"), speech(2.6, "on the table"), speech(9.0, "never mind")]
-    assign_subtitles_to_speech(parse_srt(srt), cues)
-    assert [c["source"] for c in cues] == ["Where are my keys?", "On the table.", "never mind"]
 
 
 # --- study subtitles --------------------------------------------------------------------
@@ -224,8 +191,7 @@ def test_music_marks_are_not_dialogue_and_wrapped_turns_stay_whole(tmp_path):
 
 def test_song_lines_keep_the_original_and_do_not_merge_with_speech():
     from app.services.dialogue import merge_into_utterances
-    cues = [speech(0.0, "we are the champions"), speech(1.5, "that was terrible")]
-    assign_subtitles_to_speech([card(0, 1.4, "We are the champions", keep_original=True), card(1.5, 3, "That was terrible.")], cues)
+    cues = [{**speech(0.0, "We are the champions"), "keep_original": True}, speech(1.5, "That was terrible.")]
     for c in cues: c["speaker_id"] = 1
     merged = merge_into_utterances(cues)
     assert [m["nonverbal_filler"] for m in merged] == [True, False]
