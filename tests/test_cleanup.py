@@ -35,7 +35,7 @@ def desk(tmp_path, monkeypatch):
     return Desk()
 
 
-@pytest.mark.parametrize("status, state", [("cancelled", None), ("complete", "rejected"), ("complete", "added")])
+@pytest.mark.parametrize("status, state", [("cancelled", None), ("error", None), ("complete", "rejected"), ("complete", "added")])
 def test_trash_leaves_no_trace_and_keeps_the_persons_files(desk, status, state):
     desk.run("aaaaaa111111"); kept = desk.files()
     desk.run("bbbbbb222222", status, state)
@@ -46,7 +46,7 @@ def test_trash_leaves_no_trace_and_keeps_the_persons_files(desk, status, state):
     assert desk.client.get("/api/jobs/bbbbbb222222").status_code == 404
 
 
-@pytest.mark.parametrize("status, state", [("queued", None), ("processing", None), ("paused", None), ("error", None),
+@pytest.mark.parametrize("status, state", [("queued", None), ("processing", None), ("paused", None),
                                            ("complete", "pending"), ("complete", "merging"), ("complete", "merged")])
 def test_an_unfinished_run_cannot_be_trashed(desk, status, state):
     desk.run("aaaaaa111111", status, state); before = desk.files()

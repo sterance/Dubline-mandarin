@@ -399,7 +399,7 @@ def delete_job(job_id: str):
     """Trash a run: its local files first, so a file still in use never becomes one that nothing on the page shows."""
     job = store.get_or_404(job_id)
     if not cleanup.removable(job):
-        raise HTTPException(409, "Only a cancelled, rejected or completed run can be trashed")
+        raise HTTPException(409, "Only a cancelled, failed, rejected or completed run can be trashed")
     if worker.running == job_id:
         raise HTTPException(409, f"{job['filename']} is still stopping. Try again in a moment")
     try:

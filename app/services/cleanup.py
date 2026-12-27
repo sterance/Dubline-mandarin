@@ -14,8 +14,8 @@ class CannotRemove(RuntimeError):
 
 
 def removable(job: dict) -> bool:
-    """Cancelled, rejected, or completed: its dub has been added to the video. A dub nobody decided about yet is not."""
-    return job.get("status") == "cancelled" or (
+    """Cancelled, failed, rejected, or completed: its dub has been added to the video. A dub nobody decided about yet is not."""
+    return job.get("status") in {"cancelled", "error"} or (
         job.get("status") == "complete" and (job.get("review") or {}).get("state") in {"rejected", "added"})
 
 

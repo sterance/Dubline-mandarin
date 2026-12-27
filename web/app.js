@@ -195,7 +195,7 @@ async function trash(jobs) {
   jobs.forEach(job => { counts[labelStatus(job)] = (counts[labelStatus(job)] || 0) + 1; });
   const what = jobs.length === 1 ? `Trash this run?\n\n${jobs[0].filename}\n${labelStatus(jobs[0])}`
     : `Trash ${jobs.length} runs?\n\n${Object.entries(counts).map(([label, count]) => `${label}: ${count}`).join('\n')}`;
-  if (!confirm(`${what}\n\nWorking files and logs on this PC are deleted permanently. Your own videos and subtitles are not touched, and dubs already added to them stay.`)) return;
+  if (!confirm(`${what}\n\nWorking files and logs on this PC are deleted permanently. Your own videos and subtitles are not touched, and dubs already added to them stay.${jobs.some(job => job.status === 'error') ? ' A failed run can no longer be resumed.' : ''}`)) return;
   state.trashing = true;
   const problems = [];
   try {
