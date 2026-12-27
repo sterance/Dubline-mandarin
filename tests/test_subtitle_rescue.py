@@ -3,8 +3,8 @@ import random
 
 import pytest
 
-from app.services import singing, subtitle_sync
-from app.services.subtitles import assign_subtitles_to_speech, parse_srt, repair_from_speech
+from app.services import pipeline, review, singing, subtitle_sync
+from app.services.subtitles import assign_subtitles_to_speech, parse_srt, repair_from_speech, write_srt
 
 SYLLABLES = "ba ko mi tel ran sho vi lum der pa gri fen ost ul nah wex".split()
 
@@ -158,3 +158,27 @@ def test_mp4_with_tracks_an_mkv_cannot_hold(tmp_path, extras):
         bad = tmp_path / "bad.mkv"
         with pytest.raises((CommandFailed, subprocess.CalledProcessError)):
             run("ffmpeg", "-y", "-v", "error", "-i", str(film), "-map", "0", "-c", "copy", str(bad))
+
+
+@pytest.mark.parametrize("warp", [lambda t: t * 25 / 23.976 + 1.5, lambda t: t + (3 if t < 250 else 14 if t < 500 else 30)], ids=["speed", "recut"])
+def test_the_original_subtitles_get_the_times_the_dub_used(tmp_path, monkeypatch, warp):
+    """A file made for another version: approving must move it exactly as the dubbing did."""
+    cards = film()
+    source = tmp_path / "invented.srt"
+    write_srt([{**card, "text": card["text"].replace(" ", "\n", 1)} for card in cards], source)
+    before = source.read_bytes()
+    folder = tmp_path / "job"; folder.mkdir()
+    (folder / "source-language.txt").write_text("English")
+    monkeypatch.setattr(pipeline, "audio_duration", lambda path: 2000.0)
+    monkeypatch.setattr(pipeline, "transcribe_long_audio", lambda *a, **k: [{"words": hear(cards, warp)}])
+    dubbed, _ = pipeline.synchronise_subtitles(parse_srt(source), [], tmp_path / "a.flac", folder, {}, lambda: None, lambda *a: None, lambda m: None, (0, 1))
+    tidy = parse_srt(review.tidy_subtitles(source, folder, 2000.0))
+    plain = [[(round(card["start"], 3), round(card["end"], 3), card["text"]) for card in one] for one in (tidy, dubbed)]
+    assert plain[0] == plain[1]
+    assert abs(tidy[-1]["start"] - warp(cards[-1]["start"])) < .5 < abs(tidy[-1]["start"] - cards[-1]["start"])
+    assert source.read_bytes() == before
+    # Cards after the end of the video are left out, and a file that fitted keeps its own times.
+    end = tidy[-3]["end"]
+    assert parse_srt(review.tidy_subtitles(source, folder, end))[-1]["end"] <= end
+    (folder / subtitle_sync.REPORT).unlink()
+    assert [round(card["start"], 3) for card in parse_srt(review.tidy_subtitles(source, folder, 2000.0))] == [round(card["start"], 3) for card in cards]

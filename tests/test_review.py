@@ -106,6 +106,17 @@ def test_a_second_dub_never_overwrites_the_first(tmp_path):
 
 
 @needs_mkvtoolnix
+def test_approving_corrects_the_times_of_the_english_track(shelf):
+    shelf.make()
+    (shelf.work / "subtitle-sync.json").write_text('{"status": "corrected", "speed": 1.0, "offset": 0.3, "recut": false, "_anchors": []}')
+    _, state = shelf.step("approve")
+    assert state["state"] == "merged" and all(item["passed"] for item in state["checks"]), state
+    english, hanzi = (review._subtitle_cards(Path(state["merged_file"]), 5)[number] for number in (0, 3))
+    assert [round(start, 1) for start, _ in english] == [.8, 1.9]          # the last card would start at the very end
+    assert [round(start, 1) for start, _ in hanzi] == [.5, 1.6, 2.7]       # made for the dub, so already right
+
+
+@needs_mkvtoolnix
 @pytest.mark.parametrize("name", ["Invented [film].mkv", "Invented [film].mp4"])
 def test_approving_adds_the_dub_and_deletes_only_after_confirmation(shelf, name):
     original, pending = shelf.make(name)

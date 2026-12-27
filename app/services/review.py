@@ -18,10 +18,11 @@ from pathlib import Path
 from typing import Callable
 
 from app.config import settings
-from app.services import mandarin, output as saving
+from app.services import mandarin, output as saving, subtitle_sync
 from app.services.languages import iso2
 from app.services.qc import DUB_TRACK_MARKER
-from app.services.subtitles import looks_english, normalize_sidecar, parse_srt, probe_media, subtitle_letters, write_clean_srt
+from app.services.subtitles import (clean_cards, looks_english, media_duration, normalize_sidecar, parse_srt, probe_media, same_words, within_film,
+                                    write_srt)
 
 # Export name, and what the track is called in players.
 STUDY_TRACKS = (("study", "Hanzi + Pinyin + English"), ("pinyin", "Hanzi + Pinyin"), ("srt", "Hanzi"), ("pinyin_only", "Pinyin"))
@@ -199,15 +200,25 @@ def subtitle_charset(path: Path) -> str:
         return "CP1252"
 
 
-def tidy_subtitles(original: Path, folder: Path) -> Path:
-    """The original subtitles with a line break only where the speaker changes; the file itself is not touched.
+def tidy_subtitles(original: Path, folder: Path, duration: float) -> Path:
+    """The original subtitles with a line break only where the speaker changes, timed to this video.
 
-    A file whose words would not survive that exactly is used as it is.
+    Where the dub had to correct the file's times, the same correction is used here. The file itself is
+    not touched, and one whose words would not survive exactly is used as it is.
     """
     readable = normalize_sidecar(original, folder / "original-subtitles-converted.srt")
-    tidy = write_clean_srt(readable, folder / "original-subtitles.srt")
-    letters = subtitle_letters(tidy)
-    return tidy if letters and letters == subtitle_letters(readable) else original
+    cards = clean_cards(readable)
+    if not cards or not same_words(cards, readable):
+        return original
+    report = folder / subtitle_sync.REPORT
+    if report.is_file():
+        cards = subtitle_sync.retime(cards, json.loads(report.read_text(encoding="utf-8")))
+    cards = within_film(cards, duration)                  # a card after the end would make the video longer
+    if not cards:
+        return original
+    tidy = folder / "original-subtitles.srt"
+    write_srt(cards, tidy)
+    return tidy
 
 
 def _tracks(program: str, path: Path) -> list[dict]:
@@ -430,7 +441,7 @@ class Reviewer:
                 raise CannotMerge("The pending video has no dub in it")
             wanted = sound_format(original, track, int(dub["channels"]))
             convert_dub(pending, wanted, sound, report(0, 15, "Converting the dub to the original's audio format"))
-            english = tidy_subtitles(english, sound.parent)
+            english = tidy_subtitles(english, sound.parent, media_duration(probe_media(original)))
             merge(original, pending, sound, english, merged, report(15, 45, "Adding the dub and subtitles to a copy of the original"))
             checks = check_merged(original, pending, sound, wanted, english, merged, report(60, 40, "Checking the new file against the original"))
             failed = [item["name"] for item in checks if not item["passed"]]

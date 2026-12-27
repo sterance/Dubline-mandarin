@@ -14,6 +14,7 @@ from statistics import median
 # Speed differences seen in the wild: PAL 25 fps, film 24, NTSC film 23.976.
 _NTSC = 24000 / 1001
 RATIOS = (1.0, _NTSC / 25, 25 / _NTSC, 24 / 25, 25 / 24, _NTSC / 24, 24 / _NTSC)
+REPORT = "subtitle-sync.json"       # the measurements of one project, in its folder
 TOLERANCE = 0.45          # seconds between a subtitle appearing and its first word
 
 
@@ -90,7 +91,7 @@ def measure_sync(cards: list[dict], heard: list[dict]) -> dict:
 def retime(cards: list[dict], report: dict) -> list[dict]:
     if report.get("status") != "corrected":
         return cards
-    ratio, offset, anchors = report["speed"], report["offset"], report["_anchors"]
+    ratio, offset, anchors = report["speed"], report["offset"], report.get("_anchors", [])
     times = [written for written, _ in anchors]
 
     def local_offset(moment: float) -> float:

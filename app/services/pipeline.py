@@ -35,7 +35,7 @@ from app.services.lipsync import apply_selective_lipsync
 from app.services.subtitles import (
     assign_subtitles_to_speech, audio_streams, choose_audio, choose_embedded, extract_embedded, looks_english, media_duration, normalize_sidecar,
     parse_srt, probe_media, subtitle_streams,
-    write_srt,
+    within_film, write_srt,
 )
 from app.services.tts import (analyze_context_emotions, discard_voice_worker, prepare_voice_worker, synthesize_qwen_fallback,
                               synthesize_voice_lines)
@@ -1375,12 +1375,6 @@ def line_counter() -> Callable[[int], int]:
     return count
 
 
-def within_film(cards: list[dict], duration: float) -> list[dict]:
-    """Leave out cards after the end of the video, such as the credits of a longer version."""
-    return [{**card, "end": min(float(card["end"]), duration)} for card in cards
-            if min(float(card["end"]), duration) - float(card["start"]) >= .5 * (float(card["end"]) - float(card["start"])) > 0]
-
-
 def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dict,
                      marks: list[tuple[float, float]], checkpoint: Callable, update: Callable, log: Callable
                      ) -> tuple[list[dict], str]:
@@ -1665,8 +1659,8 @@ def synchronise_subtitles(parsed: list[dict], marks: list[tuple[float, float]], 
     words = [word for cue in heard for word in cue.get("words") or []]
     report = subtitle_sync.measure_sync(parsed, words)
     log(subtitle_sync.describe(report))
-    (folder / "subtitle-sync.json").write_text(json.dumps(
-        {key: value for key, value in report.items() if not key.startswith("_")}, indent=2), encoding="utf-8")
+    # Kept whole: approving the dub moves the original subtitles in the same way.
+    (folder / subtitle_sync.REPORT).write_text(json.dumps(report), encoding="utf-8")
     if report["status"] == "mismatch":
         return [], []
     moved = subtitle_sync.retime([{"start": a, "end": b} for a, b in marks], report)

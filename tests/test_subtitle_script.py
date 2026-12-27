@@ -8,7 +8,7 @@ from app.services import pipeline, subtitle_script
 from app.services.pipeline import SAMPLE_RATE, render_timeline
 from app.services.dialogue import merge_into_utterances
 from app.services.early_translation import merge_by_sentence
-from app.services.subtitles import parse_srt, subtitle_letters, write_clean_srt
+from app.services.subtitles import clean_cards, parse_srt, same_words, write_srt
 
 SRT = """1
 00:00:01,000 --> 00:00:03,000
@@ -82,17 +82,18 @@ def test_a_line_break_means_another_speaker_and_nothing_else(tmp_path, text, peo
     before = source.read_bytes()
     assert [item["text"] for item in parse_srt(source)] == [item.strip("- ") for item in people]
     assert [item["simultaneous_card"] for item in parse_srt(source)] == [len(people) > 1] * len(people)
-    tidy = write_clean_srt(source, tmp_path / "tidy.srt")
+    tidy = tmp_path / "tidy.srt"
+    write_srt(clean_cards(source), tidy)
     lines = tidy.read_text(encoding="utf-8").strip().split("\n")[2:]
     assert lines == ([f"- {item}" for item in people] if len(people) > 1 else people)
-    assert subtitle_letters(tidy) == subtitle_letters(source) and source.read_bytes() == before
-    assert write_clean_srt(tidy, tmp_path / "again.srt").read_bytes() == tidy.read_bytes()
+    assert same_words(clean_cards(tidy), source) and not same_words([{"text": "Something else"}], source)
+    assert clean_cards(tidy) == clean_cards(source) and source.read_bytes() == before
 
 
 def test_names_start_a_speaker_and_sound_notes_stay_only_in_the_tidy_file(tmp_path):
     source = card(tmp_path, "MEGAN: The rake?\nJOSEF: [sighs]\nIn the shed.")
     assert [(item["subtitle_speaker_hint"], item["text"]) for item in parse_srt(source)] == [("Megan", "The rake?"), ("Josef", "In the shed.")]
-    assert "- JOSEF: [sighs] In the shed." in write_clean_srt(source, tmp_path / "tidy.srt").read_text(encoding="utf-8")
+    assert "- JOSEF: [sighs] In the shed." in clean_cards(source)[0]["text"]
     assert len(parse_srt(card(tmp_path, "THE SHED IS SHUT.\nREMEMBER: KNOCK."))) == 1       # capitals throughout
 
 

@@ -286,21 +286,28 @@ def on_one_card(one: dict, two: dict) -> bool:
     return bool(set(one.get("shared_cards") or []) & set(two.get("shared_cards") or []))
 
 
-def write_clean_srt(source: Path, output: Path) -> Path:
-    """A copy of the subtitles in which a line break always means another speaker. Times and sound notes stay."""
+def within_film(cards: list[dict], duration: float) -> list[dict]:
+    """Leave out cards after the end of the video, such as the credits of a longer version."""
+    return [{**card, "end": min(float(card["end"]), duration)} for card in cards
+            if min(float(card["end"]), duration) - float(card["start"]) >= .5 * (float(card["end"]) - float(card["start"])) > 0]
+
+
+def clean_cards(source: Path) -> list[dict]:
+    """The cards of a subtitle file, in which a line break always means another speaker. Times and sound notes stay."""
     cards = []
     for match in _CARD.finditer(read_text(source)):
         turns = [" ".join(_uncapitalise_wraps(lines)) for lines in speaker_turns(match.group(3))]
         if turns:
             cards.append({"start": timestamp(match.group(1)), "end": timestamp(match.group(2)), "text": shown_together(turns)})
-    write_srt(cards, output)
-    return output
+    return cards
 
 
-def subtitle_letters(path: Path) -> str:
-    """Every letter and digit of the dialogue, for checking that a rewritten file still says the same."""
-    cards = (_with_line_breaks(match.group(3)) for match in _CARD.finditer(read_text(path)))
-    return "".join(re.sub(r"[\W_]+", "", _TAG.sub("", card)) for card in cards).lower()
+def same_words(cards: list[dict], source: Path) -> bool:
+    """Whether rewritten cards still have every letter and digit of the file they came from."""
+    def letters(texts) -> str:
+        return "".join(re.sub(r"[\W_]+", "", _TAG.sub("", text)) for text in texts).lower()
+    return letters(card["text"] for card in cards) == letters(
+        _with_line_breaks(match.group(3)) for match in _CARD.finditer(read_text(source)))
 
 
 def parse_srt(path: Path) -> list[dict]:
