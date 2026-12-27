@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
 from app.services import profiler
 from app.services.worker_profile import PREFIX
@@ -63,6 +64,22 @@ def terminate_process(process: subprocess.Popen) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+
+
+def discard(path: Path, patience: float = 10) -> None:
+    """Delete what a program left unfinished when it was stopped.
+
+    On Windows a virtual environment's python.exe only starts the real one, which ends a moment after
+    it and keeps its files locked until then.
+    """
+    until = time.monotonic() + patience
+    while True:
+        try:
+            return path.unlink(missing_ok=True)
+        except PermissionError:
+            if time.monotonic() >= until:
+                raise
+            time.sleep(.05)
 
 
 def controlled_lines(process: subprocess.Popen, checkpoint: Callable[[], None],

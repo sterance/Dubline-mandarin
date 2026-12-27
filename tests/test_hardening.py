@@ -10,11 +10,11 @@ from app.services.analysis_cache import media_fingerprint, restore_json_artifact
 from app.services.cinematic import _worker
 from app.services.qc import evaluate_media_qc, inspect_cues, media_qc
 from app.services.diarization import diarization_runtime_settings
-from app.services.pipeline import PipelineWorker, SAMPLE_RATE, render_timeline
+from app.services.pipeline import PipelineCancel, PipelinePause, PipelineWorker, SAMPLE_RATE, render_timeline
 from app.services.qwen_asr_worker import grouped_cues
 from app.services import gpu_safety
 from app.services.subtitles import choose_audio, choose_embedded, parse_srt
-from app.services.subprocess_control import controlled_lines
+from app.services.subprocess_control import controlled_lines, discard
 from app.services.visual_speakers_worker import consolidate_identities, mouth_patch
 from app.services.visual_speakers import upgrade_legacy_face_registry
 from app.store import JobStore
@@ -313,3 +313,35 @@ def test_a_job_starts_without_a_rights_confirmation(tmp_path, monkeypatch):
     reply = TestClient(main.app).post("/api/jobs/local", json={"path": str(film), "options": {"subtitle_mode": "speech"}})
     assert reply.status_code == 200 and submitted == [reply.json()["id"]]
     assert "voiceRights" not in Path("web/index.html").read_text(encoding="utf-8") + Path("web/app.js").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("request_", [PipelineCancel, PipelinePause])
+def test_stopping_a_program_that_is_writing_a_file_is_not_an_error(tmp_path, request_):
+    """The file stays locked for a moment after the program is stopped; once that replaced the cancel by an error."""
+    unfinished = tmp_path / "half.flac"
+    writer = f"import time; f = open({str(unfinished)!r}, 'wb'); f.write(b'x'); f.flush(); time.sleep(60)"
+
+    def checkpoint():
+        if unfinished.is_file() and unfinished.stat().st_size:
+            raise request_()
+    for _ in range(4):
+        with pytest.raises(request_):
+            _worker([sys.executable, "-c", writer], [unfinished], "Stand-in", lambda value: None, checkpoint)
+        assert not unfinished.exists()
+
+
+def test_a_locked_file_is_waited_for_but_not_for_ever(tmp_path, monkeypatch):
+    tries, delete = [], Path.unlink
+
+    def locked(path, missing_ok=False):
+        tries.append(path)
+        if len(tries) < 4:
+            raise PermissionError("in use")
+        delete(path, missing_ok=missing_ok)
+    monkeypatch.setattr(Path, "unlink", locked)
+    file = tmp_path / "half.flac"; file.write_bytes(b"x")
+    discard(file)
+    assert len(tries) == 4 and not file.exists()
+    tries.clear()
+    with pytest.raises(PermissionError):
+        discard(file, patience=0)

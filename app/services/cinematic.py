@@ -10,6 +10,7 @@ from typing import Callable
 
 from app.config import settings
 from app.services import profiler
+from app.services.subprocess_control import discard
 
 
 def _terminate(process: subprocess.Popen) -> None:
@@ -72,7 +73,7 @@ def _worker(command: list[str], outputs: list[Path], label: str,
     except BaseException:
         _terminate(process)
         for path in outputs:
-            path.unlink(missing_ok=True)
+            discard(path)
         raise
     finally:
         _terminate(process)

@@ -40,7 +40,7 @@ from app.services.subtitles import (
 from app.services.tts import (analyze_context_emotions, discard_voice_worker, prepare_voice_worker, synthesize_qwen_fallback,
                               synthesize_voice_lines)
 from app.services.translation_qc import validate_translations
-from app.services.subprocess_control import FFMPEG_REPORT, controlled_lines, ffmpeg_seconds, part, percentages, terminate_process, then
+from app.services.subprocess_control import FFMPEG_REPORT, controlled_lines, discard, ffmpeg_seconds, part, percentages, terminate_process, then
 from app.store import JobStore
 
 
@@ -72,7 +72,7 @@ def _discard_partial(args: tuple[str, ...]) -> None:
     if args and Path(args[0]).name.lower().startswith("ffmpeg") and "-y" in args:
         candidate = Path(args[-1])
         if candidate.name.upper() != "NUL" and candidate.is_file():
-            candidate.unlink(missing_ok=True)
+            discard(candidate)
 
 
 def run(*args: str, progress: Callable[[float], None] | None = None, seconds: float = 0) -> subprocess.CompletedProcess:
