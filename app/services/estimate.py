@@ -38,7 +38,6 @@ class Step:
 # has are rough. They matter for the first run with new settings and never after it.
 STEPS = (
     Step("Reading the soundtrack from the video", "film", .0008),
-    Step("Separating music and effects", "film", .332, lambda s: s.dub_background and not s.dub_separation),
     Step("Separating dialogue from the film mix", "film", .332, lambda s: s.dub_separation),
     Step("Recovering difficult voice lines", "film", .05, lambda s: s.dub_separation),
     Step("Running modern vocal recovery", "film", .1, lambda s: s.dub_separation),
@@ -50,6 +49,7 @@ STEPS = (
     Step("Checking subtitle timing against the audio", "film", .064, lambda s: s.dub_align_subtitles),
     Step("Loading the subtitle timing model", "run", 4, lambda s: s.dub_align_subtitles),
     Step("Timing the subtitle lines against the audio", "film", .0023, lambda s: s.dub_align_subtitles),
+    Step("Separating music and effects", "film", .332, lambda s: s.dub_background and not s.dub_separation),
     Step("Measuring source rhythm, pitch, pauses, and position", "line", .008),
     Step("Loading the speaker model", "run", 10),
     Step("Mapping speaker turns", "film", .0425),

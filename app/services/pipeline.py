@@ -402,6 +402,14 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 music_and_effects = folder / "music-and-effects.flac"
             else:
                 log("The original music and effects are off (DUB_BACKGROUND=0); the dub track contains only the new voices")
+        # The background takes minutes and nothing before the mix needs it. The subtitles come first then: a file
+        # for another video is reported before the long work starts. The page counts this as inspecting (2 to 7).
+        def place(milestone: float) -> float:
+            return 5 + (milestone - 24) / 5 if music_and_effects else milestone
+
+        def check_update(milestone: float, stage: str, **extra) -> dict:
+            return update(place(milestone), stage, **extra)
+
         background_stem: Path | None = None
         working_soundtrack = folder / "working-soundtrack-48k.flac"
         if not working_soundtrack.is_file():
@@ -410,20 +418,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             # audio starts a frame or two after the video.
             run("ffmpeg", "-y", "-v", "error", "-i", str(source), "-map", f"0:{working_audio['index']}",
                 "-vn", "-af", "aresample=async=1:first_pts=0", "-ar", "48000", "-c:a", "flac", str(working_soundtrack),
-                progress=step(4.5, 7, "Reading the soundtrack from the video"), seconds=duration)
-        if music_and_effects and not music_and_effects.is_file():
-            update(7, "Separating music and effects · 0%")
-            # Renamed only when finished, so a run closed half-way never leaves half a background behind.
-            unfinished, original_voices = folder / "music-and-effects.partial.flac", folder / "original-voices.partial.flac"
-            with gpu_stage(folder, "Bandit music and effects separation", checkpoint):
-                separate_cinematic_audio(
-                    working_soundtrack, original_voices, unfinished,
-                    lambda value: update(7 + value * 17, f"Separating music and effects · {value * 100:.0f}%"), checkpoint)
-            original_voices.unlink(missing_ok=True)
-            unfinished.replace(music_and_effects)
-            store.update(job_id, separation={"model": "Bandit v2 multilingual", "sample_rate": 48000, "background": True,
-                                             "bed_source": "Bandit music + effects"})
-            log("Bandit v2 separated the music and effects that will play under the dub")
+                progress=step(4.5, 5 if music_and_effects else 7, "Reading the soundtrack from the video"), seconds=duration)
         dialogue_source: Path = working_soundtrack
         if audio_mode == "separate":
             source_audio_streams = [stream for stream in probe.get("streams", []) if stream.get("codec_type") == "audio"]
@@ -481,7 +476,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         if not primary_audio.exists():
             run("ffmpeg", "-y", "-v", "error", "-i", str(dialogue_source), "-vn", "-ac", "1",
                 "-ar", str(SAMPLE_RATE), "-c:a", "flac", str(primary_audio),
-                progress=step(24, 26, "Preparing clean dialogue for understanding"), seconds=duration)
+                progress=step(place(24), place(26), "Preparing clean dialogue for understanding"), seconds=duration)
         recovery_audio = folder / "dialogue-recovery-24k.flac"
         recovery_stem = folder / "recovery-vocals.flac"
         if audio_mode == "separate" and recovery_stem.exists() and not recovery_audio.exists():
@@ -501,10 +496,10 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             cue_source = (store.get(job_id) or {}).get("cue_source", "Recovered cue sheet")
             log(f"Recovered {len(cues)} timed lines")
         else:
-            update(26, "Finding the best dialogue source")
+            check_update(26, "Finding the best dialogue source")
             with gpu_stage(folder, "Qwen source-language ASR", checkpoint):
                 cues, cue_source = build_cues(source, understanding_audio, folder, job, probe, options,
-                                              checkpoint, update, log)
+                                              checkpoint, check_update, log)
             if not cues:
                 raise RuntimeError("No spoken dialogue or readable subtitles were found")
             for index, cue in enumerate(cues, 1):
@@ -526,9 +521,23 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             # re-voiced; the original sound stays in the mix.
             # (standalone hesitations are finalised after utterance grouping)
             cue["nonverbal_filler"] = bool(cue.get("keep_original")) or is_nonverbal_filler(cue.get("source", ""))
-        update(34, f"Prepared {len(cues)} {target_language} voice lines", cues=cues, cue_source=cue_source)
+        check_update(34, f"Prepared {len(cues)} {target_language} voice lines", cues=cues, cue_source=cue_source)
         log(f"Dialogue source: {cue_source}")
         checkpoint()
+
+        if music_and_effects and not music_and_effects.is_file():
+            update(7, "Separating music and effects · 0%")
+            # Renamed only when finished, so a run closed half-way never leaves half a background behind.
+            unfinished, original_voices = folder / "music-and-effects.partial.flac", folder / "original-voices.partial.flac"
+            with gpu_stage(folder, "Bandit music and effects separation", checkpoint):
+                separate_cinematic_audio(
+                    working_soundtrack, original_voices, unfinished,
+                    lambda value: update(7 + value * 17, f"Separating music and effects · {value * 100:.0f}%"), checkpoint)
+            original_voices.unlink(missing_ok=True)
+            unfinished.replace(music_and_effects)
+            store.update(job_id, separation={"model": "Bandit v2 multilingual", "sample_rate": 48000, "background": True,
+                                             "bed_source": "Bandit music + effects"})
+            log("Bandit v2 separated the music and effects that will play under the dub")
 
         reference_audio = primary_audio
         if recovery_audio.exists():

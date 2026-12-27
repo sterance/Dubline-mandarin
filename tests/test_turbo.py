@@ -107,6 +107,7 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
     monkeypatch.setattr(pipeline, "synthesize_voice_lines", voice)
 
     def separate(soundtrack, voices, background, progress, checkpoint):
+        assert (tmp_path / "jobs" / "one" / "cues.json").is_file()              # the subtitles were checked first
         frames = sf.info(str(soundtrack)).frames
         sf.write(background, .05 * np.sin(np.arange(frames) * 2 * np.pi * 1500 / 48_000), 48_000, format="FLAC")
         voices.write_bytes(b"voices"); progress(1.0)
@@ -117,9 +118,9 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
                   "filename": film.name, "sidecars": [str(script)], "logs": [],
                   "options": {"target_language": "Chinese", "engine": "indextts", "audio_mode": "separate",
                               "output_dir": str(tmp_path / "finished")}})
-    shown, bar, save = [], [], store.update
-    monkeypatch.setattr(store, "update", lambda *a, **k: (shown.append(str(k.get("stage"))),
-                                                          bar.append(k["progress"]) if "progress" in k else None, save(*a, **k))[2])
+    shown, bar, places, save = [], [], [], store.update
+    monkeypatch.setattr(store, "update", lambda *a, **k: (shown.append(str(k.get("stage"))), bar.append(k["progress"]) if "progress" in k else None,
+                                                          places.append(k["milestone"]) if "milestone" in k else None, save(*a, **k))[3])
     pipeline.run_pipeline("one", store)
 
     job = store.get("one")
@@ -134,6 +135,7 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
                       "Prepared 4 Chinese voice lines", "Loading the speaker model", "Registering visible speakers and mouth motion",
                       "Matched 2 source voices", "Translating", "Chinese dub ready to watch"}
     assert bar == sorted(bar) and bar[-1] == 100                      # the bar never goes back
+    assert places == sorted(places)                                   # and neither do the names of the steps under it
     assert job["qc"]["failures"] == []
     assert translated == [["The blue kettle is full of marbles.", "Who put them there?", "It was the gardener."]]
     # Nothing is flagged because a check was skipped; the second speaker really is uncertain.
@@ -156,6 +158,32 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
     assert job["status"] == "complete" and job["review"] == {"state": "pending"} and Path(job["output_path"]).is_file()
     kinds = [item["codec_type"] for item in pipeline.probe_media(Path(job["output_path"]))["streams"]]
     assert kinds == ["video", "audio", *["subtitle"] * 4] and (tmp_path / "jobs" / "one" / "preview.mp4").is_file()
+
+
+def test_a_wrong_subtitle_file_is_reported_before_the_long_work(tmp_path, monkeypatch):
+    film, script = tmp_path / "Invented film.mkv", tmp_path / "Other film.srt"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=160x120:r=10:d=14", "-f", "lavfi", "-i",
+                    "sine=f=220:d=14", "-c:v", "mpeg4", "-c:a", "aac", str(film)], check=True)
+    script.write_text("1\n00:00:01,000 --> 00:00:04,000\nThe blue kettle is full of marbles.\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "dub_separation", False)
+    monkeypatch.setattr(settings, "dub_background", True)
+    monkeypatch.setattr(settings, "dub_align_subtitles", True)
+    monkeypatch.setattr(settings, "dub_workdir", tmp_path)
+    monkeypatch.setattr(pipeline, "inspect_system", lambda: {"cuda": True})
+    monkeypatch.setattr(pipeline, "gpu_stage", lambda *a, **k: nullcontext())
+    monkeypatch.setattr(pipeline, "separate_cinematic_audio", lambda *a: pytest.fail("the music was separated first"))
+    monkeypatch.setattr(pipeline.subtitle_script, "align_cards", lambda cards, *a: [
+        [{"word": word, "start": 9, "end": 9.4, "probability": 1.0} for word in card["text"].split()] for card in cards])
+    monkeypatch.setattr(pipeline, "transcribe_long_audio", lambda *a, **k: [
+        {"words": [{"word": f"other{n}", "start": n * .1, "end": n * .1 + .1} for n in range(120)]}])
+    store = JobStore(tmp_path / "jobs.db")
+    store.create({"id": "one", "status": "queued", "folder": str(tmp_path / "jobs" / "one"), "input_path": str(film), "filename": film.name,
+                  "sidecars": [str(script)], "logs": [], "options": {"target_language": "Chinese", "engine": "indextts", "audio_mode": "separate",
+                                                                   "output_dir": str(tmp_path / "finished")}})
+    pipeline.run_pipeline("one", store)
+    job = store.get("one")
+    assert job["status"] == "error" and job["error"].startswith("The subtitle file does not belong to this video")
+    assert not list((tmp_path / "finished").glob("*.mkv"))
 
 
 def test_a_shout_keeps_the_original_sound_but_not_its_neighbours(tmp_path):

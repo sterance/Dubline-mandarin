@@ -181,6 +181,7 @@ top of your own `.env`, which is never changed.
 - The English subtitle file is the script: its wording is used exactly and only its timing is measured from the audio.
   Speech is recognised only when the file's times do not fit, to correct offsets, frame-rate differences and re-cuts.
   A file for another video, or one that cannot be read, stops the job with a message; words are never guessed instead.
+  At middle quality that is found out before the music and effects are separated, a few minutes into the job.
   Turbo quality does not check the timing, so it does not notice a wrong file.
 - `DUB_SEPARATION=0` takes voice samples, timing and speakers from the untouched soundtrack. Bandit v2 is then used only for the
   music and effects under the dub (`DUB_BACKGROUND=0` for voices only). Lines that are just a shout ("D'oh!") keep the original sound.
