@@ -278,7 +278,9 @@ class GroupVoice:
                     decoded = [self._anyway(lambda: self.model.semantic_codec.decode(row["codes"])) for row in own]
                     pauses = PAUSE * (len(own) - 1)
                     natural = sum(value.shape[1] for value in decoded) * FRAMES_PER_CODE
-                    factor = fitted_factor(natural, max(0.1, float(item["target"]) - pauses))
+                    # A line that needs more than its slot may use the silence after it, at normal speed.
+                    slot = min(float(item.get("room", item["target"])), max(float(item["target"]), natural + pauses))
+                    factor = fitted_factor(natural, max(0.1, slot - pauses))
                     pieces = []
                     for value, row in zip(decoded, own):
                         pieces += [np.zeros(round(PAUSE * RATE), np.float32)] if pieces else []

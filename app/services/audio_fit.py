@@ -62,8 +62,9 @@ def stretch_phrase(values: np.ndarray, rate: int, tempo: float, folder: Path, in
 MAX_SLOWDOWN = 1.08  # gentle; beyond this a slowed voice sounds drugged
 
 
-def fit_audio(source: Path, output: Path, target: float, anchors: list[list[float]] | None = None) -> dict:
-    """Fit a take to ``target`` seconds.
+def fit_audio(source: Path, output: Path, target: float, anchors: list[list[float]] | None = None,
+              room: float | None = None) -> dict:
+    """Fit a take to ``target`` seconds, or let a longer one last up to ``room`` seconds.
 
     ``anchors`` (optional): the source's own speech runs, in seconds relative to the
     take start. When given and the take is shorter than the span, phrases are placed
@@ -72,6 +73,7 @@ def fit_audio(source: Path, output: Path, target: float, anchors: list[list[floa
     """
     audio, rate = sf.read(source, dtype="float32", always_2d=True)
     mono = audio.mean(axis=1); start, end, runs = activity(audio, rate)
+    target = max(target, min(room or target, (end - start) / rate))
     target_frames = max(1, round(target * rate))
     active_frames = sum(run_end - run_start for run_start, run_end in runs)
     active_duration = active_frames / rate

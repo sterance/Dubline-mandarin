@@ -48,11 +48,11 @@ def main() -> None:
                 engine._load()               # so that loading is not counted as voicing
             with timed("first_takes"):
                 applied_factor = engine.synthesize(
-                    item["text"], Path(item["reference"]), raw, float(item["target"]),
+                    item["text"], Path(item["reference"]), raw, slot_for(item),
                     vector, float(item["emotion_strength"]), emotion_audio, language,
                     bool(item.get("use_random", False)),
                 )
-        target = float(item["target"])
+        target = slot_for(item)
         actual = duration(raw)
         active = active_seconds(raw)
         attempts = 1
@@ -87,10 +87,11 @@ def main() -> None:
         fitted_valid = False
         if fitted.exists():
             info = sf.info(fitted)
-            fitted_valid = info.samplerate == 24_000 and abs(info.frames / info.samplerate - target) <= .002
+            fitted_valid = (info.samplerate == 24_000
+                            and float(item["target"]) - .002 <= info.frames / info.samplerate <= float(item.get("room", target)) + .002)
             if not fitted_valid:
                 fitted.unlink(missing_ok=True)
-        metrics = fit_audio(raw, fitted, target, anchors=item.get("source_runs")) if not fitted_valid else {
+        metrics = fit_audio(raw, fitted, float(item["target"]), anchors=item.get("source_runs"), room=item.get("room")) if not fitted_valid else {
             "active_duration": round(active, 4), "active_fill_percent": round(active / target * 100, 2),
             "padding_ms": 0.0, "phrase_count": 1, "stretch_percent": round(max(0, active / target - 1) * 100, 2),
         }
@@ -126,6 +127,12 @@ RUSHED = 12.0                  # percent a take may be sped up before it is wort
 FASTEST_SPEECH = 9.0           # syllables a second; a take quicker than this lost some of its words
 
 
+def slot_for(item: dict) -> float:
+    """The time to aim for: the line's own, or what its words normally need when silence follows."""
+    target = float(item["target"])
+    return min(float(item.get("room", target)), max(target, mandarin.predicted_seconds(item["text"])))
+
+
 def better_take(text: str, first: dict, second: dict) -> bool:
     """Whether the second take needs clearly less speeding up and still says the whole line."""
     whole = float(second["active_duration"]) >= mandarin.syllables(text) / FASTEST_SPEECH
@@ -141,7 +148,7 @@ def voice_together(engine: IndexTTSEngine, items: list[dict]) -> None:
 
     def fit(item: dict) -> dict:
         raw = Path(item["raw"])
-        return {**fit_audio(raw, Path(item["fitted"]), float(item["target"]), anchors=item.get("source_runs")),
+        return {**fit_audio(raw, Path(item["fitted"]), float(item["target"]), anchors=item.get("source_runs"), room=item.get("room")),
                 "raw_duration": round(duration(raw), 4)}
 
     def report(everything: bool = False) -> None:
@@ -170,7 +177,7 @@ def voice_together(engine: IndexTTSEngine, items: list[dict]) -> None:
             left = group.synthesize(missing, missing[0]["language"], done)
         for item in left:
             with timed("lines_voiced_one_by_one"):
-                engine.synthesize(item["text"], Path(item["reference"]), Path(item["raw"]), float(item["target"]),
+                engine.synthesize(item["text"], Path(item["reference"]), Path(item["raw"]), slot_for(item),
                                   item.get("emotion_vector"), float(item["emotion_strength"]),
                                   Path(item["emotion_audio"]) if item.get("emotion_audio") else None, item["language"])
             done(item, 1.0)

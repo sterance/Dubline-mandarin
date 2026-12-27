@@ -132,11 +132,11 @@ def lines_from_cards(cards: list[dict], timed: list[list[dict]] | None, language
         words = [{**word, "start": round(min(max(word["start"], low), high), 3),
                   "end": round(min(max(word["end"], low), high), 3)} for word in words]
         placed = [word for word in words if word["end"] > word["start"]]
-        start, end = card_start, min(duration, card_end)
-        if placed:
-            start, end = placed[0]["start"], placed[-1]["end"]
-            if end - start < FASTEST_WORD * len(words):
-                end = max(end, min(high, float(card["end"])))
+        # Where the aligner lost its place, words have no length or lie far away. What is left of such
+        # a line says nothing about when it is spoken: its card does.
+        if len(placed) * 2 < len(words) or placed and placed[-1]["end"] - placed[0]["start"] < FASTEST_WORD * len(words):
+            placed = []
+        start, end = (placed[0]["start"], placed[-1]["end"]) if placed else (card_start, min(duration, card_end))
         if end - start < .05:
             continue
         text = str(card["text"])
@@ -156,8 +156,17 @@ def lines_from_cards(cards: list[dict], timed: list[list[dict]] | None, language
             # Two people on one card are two lines for the dub, and one card again in its subtitles.
             **({"shared_cards": [index - int(card.get("card_speaker_index", 0))]} if card.get("simultaneous_card") else {}),
         })
-    # The aligner may let neighbours touch; a line never starts before the one it follows.
     lines.sort(key=lambda line: (line["subtitle_start"], line["start"]))
+    # A line that keeps its card's time leaves the lines around it the time in which they were heard.
+    for index, line in enumerate(lines):
+        if timed is None or line["words"]:
+            continue
+        before = max((other["end"] for other in lines[:index] if other["words"]), default=0.0)
+        after = min((other["start"] for other in lines[index + 1:] if other["words"]), default=duration)
+        start, end = max(line["start"], before), min(line["end"], after)
+        if end - start >= FASTEST_WORD * len(_spoken_words(line["source"])):
+            line["start"], line["end"] = round(start, 3), round(end, 3)
+    # The aligner may let neighbours touch; a line never starts before the one it follows.
     for previous, line in zip(lines, lines[1:]):
         if line["start"] < previous["end"] and line["end"] > previous["end"] and line["start"] >= previous["start"]:
             line["start"] = previous["end"]

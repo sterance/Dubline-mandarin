@@ -254,7 +254,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
 
     def update(milestone: float, stage: str, **extra) -> dict:
         """``milestone`` is the place in the order of steps; the bar itself follows the time."""
-        if extra.get("cues"):
+        if extra.get("cues") and all(cue.get("utterance") for cue in extra["cues"]):      # not before they are joined
             estimate.lines = len(extra["cues"])
         shown = {"progress": round(milestone, 1), **estimate.shown_on_page(stage)}
         profiler.stage(stage, shown["progress"], (shown.get("eta") or {}).get("remaining_seconds"))
@@ -316,7 +316,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             "audio_selection_warnings": audio_warnings,
         }
         store.update(job_id, media=media)
-        estimate.film = duration
+        estimate.film, estimate.lines = duration, expected_lines(job.get("sidecars") or [], duration)
         log(f"Media inspected: {format_duration(duration)}, "
             f"{len(subs)} embedded subtitle track(s)")
         log(f"Working soundtrack: stream {working_audio['index']} · {working_audio['title']} · "
@@ -636,6 +636,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             measure_dialogue_leakage(cues, reference_audio, background_stem)
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
             store.update(job_id, cues=cues)
+            estimate.lines = len(cues)
             preserved = sum(1 for cue in cues if cue.get("nonverbal_filler"))
             log(f"Grouped {fragments} ASR fragment(s) into {len(cues)} utterance(s) for translation and voicing"
                 + (f"; {preserved} sung line(s), shout(s) or hesitation(s) keep the original performance" if preserved else ""))
@@ -772,6 +773,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 "source_runs": source_runs,
                 "text": spoken_text, "reference": str(reference), "reference_text": reference_text,
                 "raw": str(raw_line), "fitted": str(fitted_line), "target": target,
+                "room": room_seconds(cues, index, spoken_text) if mandarin.is_mandarin(target_language) else target,
                 "emotion_vector": None if source_performance_ok else cue.get("emotion_vector"),
                 "emotion_strength": 0.6 if emotion_mode == "auto" else 0.82,
                 "emotion_audio": str(emotion_reference) if source_performance_ok else None,
@@ -1502,6 +1504,15 @@ def whisper_model(name: str):
         return _whisper_models[name]
 
 
+def expected_lines(subtitles: list[str], duration: float) -> int | None:
+    """How many lines the subtitle file will give, for the estimate of the time left. None when that is unclear."""
+    try:
+        cards = within_film(parse_srt(next(Path(path) for path in subtitles if Path(path).suffix.lower() == ".srt")), duration)
+        return len(merge_by_sentence(subtitle_script.lines_from_cards(cards, None, "English", False, duration))) or None
+    except Exception:                             # only an estimate: the file is read properly later
+        return None
+
+
 def release_whisper_models() -> None:
     with _whisper_lock:
         for model in _whisper_models.values():
@@ -1538,6 +1549,19 @@ def target_seconds(cues: list[dict], index: int) -> float:
     else:
         slack_cap = cue_seconds * (0.12 if cue.get("mouth_visible") else 0.45)
     return cue_seconds + min(gap, slack_cap)
+
+
+def room_seconds(cues: list[dict], index: int, text: str) -> float:
+    """How long a Mandarin take may last when it does not fit ``target_seconds``.
+
+    It may run on through the silence before the next line, but no longer than its words need:
+    better a voice that ends after the mouth closes than one that is sped up until nobody can follow it.
+    """
+    cue, target = cues[index], target_seconds(cues, index)
+    if cue.get("mouth_visible"):
+        return target
+    following = float(cues[index + 1]["start"]) if index + 1 < len(cues) else float("inf")
+    return max(target, min(following - 0.15 - float(cue["start"]), mandarin.longest_natural_seconds(text)))
 
 
 def follows_source_performance(cue: dict, target: float, emotion_mode: str) -> bool:

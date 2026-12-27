@@ -25,6 +25,7 @@ NATURAL_RATE = 4.8
 # Beyond this range a line stops sounding like natural speech, so a poor fit is left to
 # the translation rewrite (too long) or to a pause (too short).
 SLOWEST, FASTEST = 1.25, 0.80      # IndexTTS duration factors: >1 slower, <1 faster
+ATTACK_AND_DECAY = 0.25            # seconds around the syllables of a take; what makes "好" longer than its share
 
 
 def is_mandarin(language: str | None) -> bool:
@@ -88,6 +89,11 @@ def predicted_seconds(text: str) -> float:
     body = strip_markup(text).strip().rstrip("。！？!?….,， ")
     pauses = len(re.findall(r"[，、；：,;:]", body)) * 0.12 + len(re.findall(r"[。！？!?…]+|——", body)) * 0.25
     return max(0.25, syllables(text) / NATURAL_RATE + pauses)
+
+
+def longest_natural_seconds(text: str) -> float:
+    """What a calm speaker needs at most. A take that lasts longer went wrong."""
+    return (predicted_seconds(text) + ATTACK_AND_DECAY) * SLOWEST
 
 
 class RateTracker:

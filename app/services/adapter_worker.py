@@ -191,11 +191,11 @@ def plain_answer(text: str) -> str:
     return ""
 
 
-def room_for(cues: list[dict], index: int) -> float:
-    """Seconds a line may last: its own time, plus some of the silence before the next line."""
+def room_for(cues: list[dict], index: int, text: str = "") -> float:
+    """Seconds a line may last: its own time, plus the silence after it as far as ``text`` needs it."""
     own = max(0.3, float(cues[index]["end"]) - float(cues[index]["start"]))
     following = float(cues[index + 1]["start"]) if index + 1 < len(cues) else float("inf")
-    return own + min(max(0.0, following - float(cues[index]["end"]) - 0.15), own * 0.45)
+    return own + min(max(0.0, following - float(cues[index]["end"]) - 0.15), max(own * 0.45, predicted_seconds(text) - own))
 
 
 def shortened(llm, source: str, translated: str, room: float) -> str:
@@ -267,7 +267,7 @@ def plain_pass(llm, cues: list[dict]) -> None:
                 translated = translate_line(llm, source, f"Translate to natural {TARGET_LABEL} only:\n{source}")
             cue["faithful_translation"] = translated
             if natural:
-                translated = shortened(llm, source, translated, room_for(cues, index))
+                translated = shortened(llm, source, translated, room_for(cues, index, translated))
             cue["literal_translation"] = cue["english"] = translated
             cue["translation_is_target"] = True
             cue["translation_model"] = "Hy-MT2-7B Q4 · single plain pass"

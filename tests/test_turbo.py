@@ -250,14 +250,19 @@ def test_only_a_line_that_cannot_fit_is_shortened(monkeypatch):
     monkeypatch.setattr(adapter_worker, "TARGET_LABEL", "Simplified Chinese")
     monkeypatch.setattr(settings, "dub_shorten_only_misfits", True)
 
-    def lines():
+    def lines(following=4.3):
         return [{"start": 0, "end": 3, "source": "The kettle is blue.", "english": "x", "translation_is_target": False},
-                {"start": 3, "end": 4.2, "source": "Can you bring me the long ladder now?", "english": "x", "translation_is_target": False}]
+                {"start": 3, "end": 4.2, "source": "Can you bring me the long ladder now?", "english": "x", "translation_is_target": False},
+                {"start": following, "end": following + 1, "source": "Oh!", "english": "Oh!", "translation_is_target": True}]
     long = "请问你现在能不能把那架长梯子拿过来给我？"
     cues, model = lines(), Model(("水壶是蓝色的。", "stop"), (long, "stop"), ("你能把长梯子拿来给我？", "stop"))
     adapter_worker.plain_pass(model, cues)
-    assert [cue["english"] for cue in cues] == ["水壶是蓝色的。", "你能把长梯子拿来给我？"] and cues[1]["faithful_translation"] == long
+    assert [cue["english"] for cue in cues] == ["水壶是蓝色的。", "你能把长梯子拿来给我？", "Oh!"] and cues[1]["faithful_translation"] == long
     assert "at most" not in model.prompts[0][0] and "kettle" not in model.prompts[2][0] and len(model.prompts) == 3
+    # With enough silence after it, the whole line can be said.
+    cues, model = lines(following=12), Model(("水壶是蓝色的。", "stop"), (long, "stop"))
+    adapter_worker.plain_pass(model, cues)
+    assert cues[1]["english"] == long and len(model.prompts) == 2
     # An answer to the line, another line, or one that is cut off, no shorter or far too short is not used.
     for answer in (("好的，我现在就把梯子拿过来。", "stop"), ("昨天厨房里谁吃完了蛋糕？", "stop"), ("你能把长梯子拿来给我？", "length"),
                    (long, "stop"), ("能拿？", "stop"), ("", "stop")):
