@@ -225,7 +225,7 @@
               <summary><span>What happens when I approve?</span><i></i></summary>
               <div>
                 <p>MKVToolNix makes a copy of your original with the dub as its last audio track, plus your subtitle
-                  file and the generated subtitles. Nothing is re-encoded.</p>
+                  file and the generated subtitles. The dub is first converted to the format of your original soundtrack: the same codec, bit rate, sample rate and channels. Nothing in your original is re-encoded.</p>
                 <p>Dubline then compares that file with the original: picture, every audio track, every subtitle line,
                   chapters and length. If anything differs, the new file is removed and your original stays.</p>
                 <p>Only when every check passes are you asked to confirm deleting the old original. It goes to the

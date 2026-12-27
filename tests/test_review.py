@@ -110,7 +110,7 @@ def test_approving_adds_the_dub_and_deletes_only_after_confirmation(shelf, name)
     before, picture = original.read_bytes(), review._fingerprints(original, "V", True)
     reply, state = shelf.step("approve")
     assert reply.status_code == 200 and state["state"] == "merged", state
-    assert len(state["checks"]) == 6 and all(item["passed"] for item in state["checks"])
+    assert len(state["checks"]) == 7 and all(item["passed"] for item in state["checks"])
     # Until the person confirms, the original and the pending video are exactly where they were.
     assert original.read_bytes() == before and pending.is_file() and not names(shelf.bin)
     reply, state = shelf.step("confirm")
@@ -122,6 +122,9 @@ def test_approving_adds_the_dub_and_deletes_only_after_confirmation(shelf, name)
     assert [item["tags"]["language"] for item in streams[1:]] == ["eng", "jpn", "chi", "eng", *["chi"] * 4] or \
            [item["tags"]["language"] for item in streams[1:]] == ["eng", "jpn", "zho", "eng", *["zho"] * 4]
     assert [item["tags"]["title"] for item in streams[4:]] == ["English (original)", "Hanzi + Pinyin + English", "Hanzi + Pinyin", "Hanzi", "Pinyin"]
+    dub = streams[3]
+    assert (dub["codec_name"], dub["sample_rate"], dub["channels"], dub["tags"]["title"]) == ("aac", "44100", 1, "Chinese AI Dub")
+    assert not (shelf.work / "dub-as-original.mka").exists()
     assert streams[1]["disposition"]["default"] and not any(item["disposition"]["default"] for item in streams[3:])
     assert "The ladder is in the café garden, you know." in [text for _, text in review._subtitle_cards(result, 5)[0]]
     assert shelf.step("confirm")[0].status_code == 409
@@ -153,8 +156,8 @@ def test_a_bad_merge_is_caught_and_removed(shelf, monkeypatch, fault):
     original, pending = shelf.make()
     before, merge = original.read_bytes(), review.merge
 
-    def spoiled(source, dub, english, output, progress):
-        merge(source, dub, english, output, progress)
+    def spoiled(source, dub, sound, english, output, progress):
+        merge(source, dub, sound, english, output, progress)
         good = output.with_name("good.mkv"); os.replace(output, good)
         args = {"picture": ["-map", "0", "-c", "copy", "-c:v", "libx264", "-crf", "40"], "audio": ["-map", "0", "-map", "-0:a:1", "-c", "copy"],
                 "subtitles": ["-map", "0", "-map", "-0:s:4", "-c", "copy"], "dub": ["-map", "0", "-c", "copy", "-c:a:2", "flac", "-filter:a:2", "volume=0.5"]}[fault]
@@ -171,6 +174,31 @@ def test_nothing_is_deleted_when_a_file_changed_before_the_confirmation(shelf):
     _, state = shelf.step("approve")
     original.write_bytes(b"something newer")
     assert shelf.step("confirm")[0].status_code == 409 and original.read_bytes() == b"something newer" and Path(state["merged_file"]).is_file()
+
+
+@needs_mkvtoolnix
+@pytest.mark.parametrize("encoder,channels,rate,size,expected", [
+    ("aac", 2, 44100, 96, ("aac", 2)), ("ac3", 6, 48000, 384, ("ac3", 6)), ("eac3", 2, 48000, 192, ("eac3", 2)), ("dca", 6, 48000, 768, ("dts", 6)),
+    ("libmp3lame", 2, 44100, 128, ("mp3", 2)), ("libopus", 1, 48000, 64, ("opus", 1)), ("flac", 2, 48000, None, ("flac", 2)),
+    ("pcm_s16le", 2, 48000, None, ("pcm_s16le", 2)), ("wmav2", 2, 44100, 128, ("flac", 2))])
+def test_the_dub_takes_the_format_of_the_original(tmp_path, encoder, channels, rate, size, expected):
+    original, pending, sound = tmp_path / "original.mkv", tmp_path / "pending.mkv", tmp_path / "sound.mka"
+    noise = f"anoisesrc=d=6:r=48000:a=0.3:c=pink:s=4,lowpass=2000,tremolo=f=1:d=0.9,aformat=channel_layouts={channels}c"
+    ffmpeg("-f", "lavfi", "-i", noise, "-ar", rate, "-ac", channels, *(("-b:a", f"{size}k") if size else ()), "-strict", "-2", "-c:a", encoder, original)
+    ffmpeg("-f", "lavfi", "-i", noise, "-ac", channels, "-c:a", "flac", pending)
+    wanted = review.sound_format(original, 0, channels)
+    review.convert_dub(pending, wanted, sound, lambda value: None)
+    english = tmp_path / "english.srt"; english.write_text(ENGLISH, encoding="utf-8")
+    merged = tmp_path / "merged.mkv"
+    review.merge(original, pending, sound, english, merged, lambda value: None)
+    before, dub = [item for item in probe_media(merged)["streams"] if item["codec_type"] == "audio"]
+    assert (dub["codec_name"], dub["channels"]) == expected and dub["sample_rate"] == before["sample_rate"]
+    assert review.same_sound(pending, merged, 1)
+    if size:
+        before, dub = (review._bit_rate(path, {"index": 0}) for path in (original, sound))
+        assert expected[0] == "flac" or dub == pytest.approx(before, rel=.2)
+        ffmpeg("-i", pending, "-af", "adelay=100:all=1", "-c:a", "flac", tmp_path / "late.mkv")
+        assert not review.same_sound(pending, tmp_path / "late.mkv", 0)
 
 
 def test_what_cannot_be_approved_says_why_and_touches_nothing(shelf):

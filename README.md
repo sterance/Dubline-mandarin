@@ -53,7 +53,7 @@ Drop in any video file (with optional sidecar subtitles), select your workflow p
 ### 2. Review
 Every finished dub goes to the output folder and is **pending**. It has the dub as its only audio track; a Chinese dub has four
 subtitle tracks (hanzi + pinyin + English, hanzi + pinyin, hanzi, pinyin). Watch it on the project's page, then:
-- **Approve:** MKVToolNix adds the dub, your subtitle file and the generated subtitles to a copy of the original, without re-encoding.
+- **Approve:** the dub is converted from its lossless master to the codec, bit rate, sample rate and channels of the original soundtrack. MKVToolNix then adds it, your subtitle file and the generated subtitles to a copy of the original, whose own tracks are not re-encoded.
   The copy is compared with the original (picture, audio, subtitles, chapters, length). If it passes, you confirm before the old
   original is deleted. A drive without a Recycle Bin, such as a network drive, deletes permanently; the page says so first.
 - **Reject:** the pending video goes to the Recycle Bin.

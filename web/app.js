@@ -227,7 +227,7 @@ function renderReview(job, complete) {
   if (watching) startPlayer(job); else stopPlayer();
   $('#player').classList.toggle('hidden', !watching); $('#captionPicker').classList.toggle('hidden', !watching);
   const [label, title, note] = {
-    pending: ['PENDING', 'Watch the dub', 'Approving copies this dub and its subtitles onto your original video, without re-encoding. You confirm once more before anything is deleted.'],
+    pending: ['PENDING', 'Watch the dub', 'Approving converts this dub to your original\'s audio format and adds it and its subtitles to a copy of your original video. You confirm once more before anything is deleted.'],
     merging: ['ADDING TO THE ORIGINAL', 'Making and checking the new file', 'Your original is not touched while this runs.'],
     merged: ['ONE LAST STEP', 'The new file passed every check', deletionNote(review)],
     added: ['DONE', 'The dub is part of your original video', ''],

@@ -3,9 +3,9 @@ from __future__ import annotations
 """What happens to a finished dub: watch it, then reject it or add it to the original video.
 
 A finished dub is "pending": one video in the output folder with the dub as its only sound and
-the study subtitles as separate tracks. Approving it has MKVToolNix copy the dub and subtitles
-onto the original without re-encoding, into a new file beside it. The original is removed only
-when that file passes every check and the person confirms.
+the study subtitles as separate tracks. Approving it converts the dub from its lossless master to
+the format of the original soundtrack, then has MKVToolNix add it and the subtitles to a copy of
+the original. The original is removed only when that file passes every check and the person confirms.
 """
 
 import json
@@ -70,8 +70,13 @@ def make_preview(pending: Path, output: Path, progress: Callable[[float], None])
         picture = ["-c:v", "copy"]
     else:
         picture = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", "-vf", "scale=-2:'min(720,ih)'"]
-    process = subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-progress", "pipe:1", "-i", str(pending), "-map", "0:V:0?", "-map", "0:a:0",
-                                *picture, "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart", str(output)],
+    _ffmpeg("the preview could not be made", length, progress, output, "-i", str(pending), "-map", "0:V:0?", "-map", "0:a:0",
+            *picture, "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-movflags", "+faststart")
+
+
+def _ffmpeg(problem: str, length: float, progress: Callable[[float], None], output: Path, *arguments: str) -> None:
+    """Write ``output``, reporting progress through ``length`` seconds. A failure leaves no file behind."""
+    process = subprocess.Popen(["ffmpeg", "-y", "-v", "error", "-progress", "pipe:1", *arguments, str(output)],
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     notes = []
     try:
@@ -82,11 +87,95 @@ def make_preview(pending: Path, output: Path, progress: Callable[[float], None])
             elif not value:
                 notes.append(line.strip())
         if process.wait():
-            raise RuntimeError("the preview could not be made: " + " ".join(notes)[-300:])
+            raise RuntimeError(f"{problem}: " + " ".join(notes)[-300:])
     except BaseException:
         process.kill(); process.wait()
         output.unlink(missing_ok=True)
         raise
+
+
+# --- the dub in the format of the original soundtrack ---------------------------------------
+
+LOSSY = {"aac": "aac", "ac3": "ac3", "eac3": "eac3", "dts": "dca", "mp3": "libmp3lame", "mp2": "mp2", "opus": "libopus", "vorbis": "libvorbis"}
+LOSSLESS = {"flac": "flac", "alac": "alac", "pcm_s16le": "pcm_s16le", "pcm_s24le": "pcm_s24le"}
+CODEC_NAMES = {"aac": "AAC", "ac3": "Dolby Digital", "eac3": "Dolby Digital Plus", "dts": "DTS", "mp3": "MP3", "mp2": "MP2", "opus": "Opus",
+               "vorbis": "Vorbis", "flac": "FLAC", "alac": "ALAC", "pcm_s16le": "PCM 16-bit", "pcm_s24le": "PCM 24-bit"}
+
+
+def _bit_rate(path: Path, stream: dict) -> int:
+    """Many MKV files do not say how large a track is; then its packets are added up."""
+    tags = {key.upper(): value for key, value in stream.get("tags", {}).items()}
+    for value in (stream.get("bit_rate"), tags.get("BPS"), tags.get("BPS-ENG")):
+        if str(value or "").isdigit() and int(value):
+            return int(value)
+    done = subprocess.run(["ffprobe", "-v", "error", "-select_streams", str(stream["index"]), "-show_entries", "packet=size,duration_time",
+                           "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    size = seconds = 0.0
+    for line in done.stdout.splitlines():
+        try:
+            duration, amount = line.split(",")[:2]
+            seconds += float(duration); size += int(amount)
+        except ValueError:
+            continue
+    if not size or not seconds:
+        raise CannotMerge("The quality of the original soundtrack could not be read")
+    return round(size * 8 / seconds)
+
+
+def sound_format(original: Path, track: int | None, dub_channels: int) -> dict:
+    """How to store the dub so that it matches the original's audio track (``track`` is its stream number)."""
+    audio = [item for item in probe_media(original).get("streams", []) if item.get("codec_type") == "audio"]
+    stream = next((item for item in audio if item["index"] == track), audio[0] if audio else None)
+    if stream is None:
+        return {"codec": "flac", "rate": 48000, "channels": dub_channels, "arguments": ["-c:a", "flac"], "label": "FLAC"}
+    codec, profile = str(stream.get("codec_name")), str(stream.get("profile") or "")
+    rate, channels = int(stream.get("sample_rate") or 48000), min(int(stream.get("channels") or 2), dub_channels)
+    if codec == "dts" and profile not in ("DTS", "DTS-ES", "DTS 96/24"):
+        codec = "lossless DTS"
+    if codec not in LOSSY:                      # lossless, or a format nothing here can write: lose nothing
+        codec = codec if codec in LOSSLESS else "flac"
+        arguments = ["-c:a", LOSSLESS[codec]]
+        size = ""
+    else:
+        if codec in ("ac3", "eac3", "dts"):     # the most these encoders can write
+            rate, channels = min(rate, 48000), min(channels, 6)
+        bit_rate = round(_bit_rate(original, stream) * channels / max(channels, int(stream.get("channels") or channels)))
+        if "HE-AAC" in profile:
+            bit_rate *= 2                       # plain AAC needs about twice the size to sound the same
+        arguments = ["-c:a", LOSSY[codec], "-b:a", str(bit_rate), *(("-strict", "-2") if codec == "dts" else ())]
+        if codec == "dts":                      # FFmpeg's DTS encoder delays the sound by this much without saying so
+            arguments += ["-af", f"aresample={rate},atrim=start_sample=512,asetpts=PTS-STARTPTS"]
+        size = f", {round(bit_rate / 1000)} kb/s"
+    layout = {1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}.get(channels, f"{channels} channels")
+    return {"codec": codec, "rate": rate, "channels": channels, "arguments": arguments,
+            "label": f"{CODEC_NAMES[codec]}, {layout}, {rate / 1000:g} kHz{size}"}
+
+
+def convert_dub(pending: Path, wanted: dict, output: Path, progress: Callable[[float], None]) -> None:
+    """The dub's lossless master as one audio track in the wanted format."""
+    probe = probe_media(pending)
+    title = next((item.get("tags", {}).get("title", "") for item in probe["streams"] if item.get("codec_type") == "audio"), "")
+    _ffmpeg("the dub could not be converted to the original's audio format", float(probe.get("format", {}).get("duration") or 0), progress, output,
+            "-i", str(pending), "-map", "0:a:0", "-map_metadata:g", "-1", "-map_chapters", "-1", *wanted["arguments"], "-ar", str(wanted["rate"]),
+            "-ac", str(wanted["channels"]), "-metadata:s:a:0", "title=" + title.replace(DUB_TRACK_MARKER, "AI Dub"), "-f", "matroska")
+
+
+def same_sound(one: Path, two: Path, track: int) -> bool:
+    """Whether audio ``track`` of ``two`` sounds like the first of ``one``, at the same moments throughout."""
+    import numpy as np
+    heard = []
+    for path, number in ((one, 0), (two, track)):
+        done = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", f"0:a:{number}", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"],
+                              capture_output=True)
+        heard.append(np.frombuffer(done.stdout[:len(done.stdout) // 2 * 2], dtype=np.int16))
+    length = min(map(len, heard))
+    if not length or max(map(len, heard)) - length > 1600:        # a fifth of a second
+        return False
+    products = np.zeros(3)
+    for start in range(0, length, 8000 * 60):
+        a, b = (sound[start:start + 8000 * 60][:length - start].astype(np.float64) for sound in heard)
+        products += (a @ b, a @ a, b @ b)
+    return bool(products[0] > .8 * np.sqrt(products[1] * products[2]) > 0)
 
 
 # --- adding the dub to the original ---------------------------------------------------------
@@ -121,22 +210,23 @@ def _tracks(program: str, path: Path) -> list[dict]:
     return info["tracks"]
 
 
-def merge(original: Path, pending: Path, english: Path, output: Path, progress: Callable[[float], None]) -> None:
-    """Copy every track of the original, then the dub, the source subtitles and the generated ones."""
+def merge(original: Path, pending: Path, sound: Path, english: Path, output: Path, progress: Callable[[float], None]) -> None:
+    """Copy every track of the original, then the dub from ``sound``, the source subtitles and the generated ones."""
     program = mkvmerge()
     first, dub = _tracks(program, original), _tracks(program, pending)
     order = [(0, item["id"]) for kind in ("video", "audio") for item in first if item["type"] == kind]
-    order += [(2, item["id"]) for item in dub if item["type"] == "audio"]
+    order += [(3, 0)]
     order += [(0, item["id"]) for item in first if item["type"] not in ("video", "audio")]
     order += [(1, 0)] + [(2, item["id"]) for item in dub if item["type"] == "subtitles"]
     language = "eng" if looks_english(_cards_of(english)) else "und"
-    not_default = [part for item in dub if item["type"] != "video" for part in ("--default-track-flag", f"{item['id']}:0")]
+    not_default = [part for item in dub if item["type"] == "subtitles" for part in ("--default-track-flag", f"{item['id']}:0")]
     process = subprocess.Popen(
         [program, "--ui-language", "en", "--output-charset", "UTF-8", "--gui-mode", "-o", str(output),
          str(original),
          "--sub-charset", f"0:{subtitle_charset(english)}", "--language", f"0:{language}",
          "--track-name", "0:" + ("English (original)" if language == "eng" else "Original"), "--default-track-flag", "0:0", str(english),
-         "--no-video", "--no-chapters", "--no-global-tags", "--no-attachments", *not_default, str(pending),
+         "--no-video", "--no-audio", "--no-chapters", "--no-global-tags", "--no-attachments", *not_default, str(pending),
+         "--no-global-tags", "--default-track-flag", "0:0", str(sound),
          "--track-order", ",".join(f"{file}:{track}" for file, track in order)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     notes = []
@@ -205,13 +295,14 @@ def _same_cards(one: list[tuple[float, str]], two: list[tuple[float, str]]) -> b
         and all(abs(a - b) < .05 for (a, _), (b, _) in zip(one, two))
 
 
-def check_merged(original: Path, pending: Path, english: Path, merged: Path, progress: Callable[[float], None]) -> list[dict]:
+def check_merged(original: Path, pending: Path, sound: Path, wanted: dict, english: Path, merged: Path,
+                 progress: Callable[[float], None]) -> list[dict]:
     """Compare the new file with everything that went into it. Nothing is assumed from the merge having finished."""
     checks: list[dict] = []
 
     def check(name: str, passed: bool) -> None:
         checks.append({"name": name, "passed": bool(passed)})
-        progress(len(checks) / 6)
+        progress(len(checks) / 7)
 
     old, dub, new = probe_media(original), probe_media(pending), probe_media(merged)
 
@@ -225,7 +316,11 @@ def check_merged(original: Path, pending: Path, english: Path, merged: Path, pro
     check(f"All {audios} original audio track(s) are there and identical",
           same_tracks([(original, n) for n in range(audios)], [(merged, n) for n in range(audios)], "a"))
     check("The dub is the last audio track",
-          count(new, "audio") == audios + 1 and same_tracks([(pending, 0)], [(merged, audios)], "a"))
+          count(new, "audio") == audios + 1 and same_tracks([(sound, 0)], [(merged, audios)], "a") and same_sound(pending, merged, audios))
+    added_sound = [item for item in new["streams"] if item.get("codec_type") == "audio"][-1:]
+    check(f"The dub has the original's audio format ({wanted['label']})",
+          [(item["codec_name"], int(item["sample_rate"]), item["channels"]) for item in added_sound]
+          == [(wanted["codec"], wanted["rate"], wanted["channels"])])
     cards = _subtitle_cards(merged, added + 1)
     source = _subtitle_cards(english, 1, subtitle_charset(english))
     generated = _subtitle_cards(pending, added)
@@ -301,10 +396,12 @@ class Reviewer:
         if free < needed:
             raise CannotMerge(f"The original's drive needs {needed / 1024 ** 3:.1f} GB free, but has {free / 1024 ** 3:.1f} GB")
         self._claim(job_id, "pending", state="merging", error=None, checks=[], merged_file=str(merged), progress=0,
-                    step="Adding the dub and subtitles to a copy of the original")
-        self.pool.submit(self._merge, job_id, original, pending, english, merged)
+                    step="Converting the dub to the original's audio format")
+        track = ((job.get("media") or {}).get("working_audio_stream") or {}).get("index")
+        self.pool.submit(self._merge, job_id, original, pending, english, merged, track, Path(job["folder"]) / "dub-as-original.mka")
 
-    def _merge(self, job_id: str, original: Path, pending: Path, english: Path, merged: Path) -> None:
+    def _merge(self, job_id: str, original: Path, pending: Path, english: Path, merged: Path,
+               track: int | None, sound: Path) -> None:
         shown = -5.0
 
         def report(start: float, share: float, step: str) -> Callable[[float], None]:
@@ -317,20 +414,27 @@ class Reviewer:
             return progress
         checks: list[dict] = []
         try:
-            merge(original, pending, english, merged, report(0, 60, "Adding the dub and subtitles to a copy of the original"))
-            checks = check_merged(original, pending, english, merged, report(60, 40, "Checking the new file against the original"))
+            dub = next((item for item in probe_media(pending).get("streams", []) if item.get("codec_type") == "audio"), None)
+            if dub is None:
+                raise CannotMerge("The pending video has no dub in it")
+            wanted = sound_format(original, track, int(dub["channels"]))
+            convert_dub(pending, wanted, sound, report(0, 15, "Converting the dub to the original's audio format"))
+            merge(original, pending, sound, english, merged, report(15, 45, "Adding the dub and subtitles to a copy of the original"))
+            checks = check_merged(original, pending, sound, wanted, english, merged, report(60, 40, "Checking the new file against the original"))
             failed = [item["name"] for item in checks if not item["passed"]]
             if failed:
                 raise CannotMerge("The new file did not pass these checks, so it was removed: " + "; ".join(failed))
             self._set(job_id, state="merged", progress=100, step="", checks=checks, original=str(original), target=str(original.with_suffix(".mkv")),
                       original_size=original.stat().st_size, merged_size=merged.stat().st_size, merged_fingerprint=saving.fingerprint(merged),
                       original_permanent=not saving.has_recycle_bin(original), pending_permanent=not saving.has_recycle_bin(pending))
-            self.store.append_log(job_id, f"Added the dub to a copy of the original; all {len(checks)} checks passed. Waiting for confirmation")
+            self.store.append_log(job_id, f"Added the dub to a copy of the original as {wanted['label']}; all {len(checks)} checks passed. Waiting for confirmation")
         except Exception as exc:                    # whatever went wrong, the original is still in place
             merged.unlink(missing_ok=True)
             reason = str(exc) if isinstance(exc, CannotMerge) else f"{type(exc).__name__}: {exc}"
             self._set(job_id, state="pending", error=f"{reason}. Your original was not touched.", checks=checks)
             self.store.append_log(job_id, f"The dub was not added to the original: {reason}")
+        finally:
+            sound.unlink(missing_ok=True)
 
     def undo(self, job_id: str) -> None:
         """The person said no at the last step: remove the new file and keep the original."""
