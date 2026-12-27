@@ -86,8 +86,11 @@ def main() -> None:
     os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "0")
     os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
+    from app.services.worker_profile import loading
+    loaded = loading([path for model in ("asr_model", "aligner_model") for path in sorted(Path(spec[model]).glob("*.safetensors"))], 2)
     import torch
     from qwen_asr import Qwen3ASRModel
+    loaded()
 
     model = Qwen3ASRModel.from_pretrained(
         spec["asr_model"], dtype=torch.bfloat16, device_map="cuda:0",
@@ -96,6 +99,7 @@ def main() -> None:
         forced_aligner=spec["aligner_model"],
         forced_aligner_kwargs={"dtype": torch.bfloat16, "device_map": "cuda:0"},
     )
+    loaded()
     cues: list[dict] = []
     windows = spec["windows"]
     model_name = Path(spec["asr_model"]).name

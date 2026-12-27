@@ -1,12 +1,56 @@
 from __future__ import annotations
 
 import queue
+import re
 import subprocess
 import threading
+import time
 from collections.abc import Callable, Iterator
 
 from app.services import profiler
 from app.services.worker_profile import PREFIX
+
+
+def percentages(update: Callable, start: float, span: float, label: str) -> Callable[[float], None]:
+    """Returns a function that shows ``label · N%`` for a step that is 0 to 1 done.
+
+    ``start`` and ``span`` are the step's place on the bar for the whole job. The number only climbs,
+    and repeats are left out, because every change is written to the job database.
+    """
+    shown, saved = -1, 0.0
+
+    def report(value: float) -> None:
+        nonlocal shown, saved
+        value = min(1.0, max(0.0, value))
+        percent, now = int(value * 100 + 1e-6), time.monotonic()
+        if percent <= shown or (0 < percent < 100 and now - saved < .25):
+            return
+        shown, saved = percent, now
+        update(start + value * span, f"{label} · {percent}%")
+    return report
+
+
+def then(loading: Callable[[float], None], work: Callable[[float], None]) -> Callable[[float], None]:
+    """Reports ``loading``, and shows the work that follows as soon as loading is done."""
+    def report(value: float) -> None:
+        loading(value)
+        if value >= 1:
+            work(0)
+    return report
+
+
+def part(progress: Callable[[float], None] | None, start: float, end: float) -> Callable[[float], None] | None:
+    """The share of ``progress`` that belongs to one of several jobs inside a step."""
+    return (lambda value: progress(start + value * (end - start))) if progress else None
+
+
+def ffmpeg_seconds(line: str) -> float | None:
+    """How far FFmpeg is, from a line of its ``-progress`` report."""
+    key, _, value = line.strip().partition("=")
+    return int(value) / 1e6 if key == "out_time_us" and value.isdigit() else None
+
+
+FFMPEG_REPORT = re.compile(r"(frame|fps|stream_\w+|bitrate|total_size|out_time\w*|dup_frames|drop_frames|speed|progress)=")
 
 
 def terminate_process(process: subprocess.Popen) -> None:

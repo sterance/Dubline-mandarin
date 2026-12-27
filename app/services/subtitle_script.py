@@ -46,7 +46,8 @@ def alignment_windows(cards: list[dict], duration: float) -> list[dict]:
 
 
 def align_cards(cards: list[dict], audio: Path, duration: float, folder: Path, language: str,
-                checkpoint: Callable[[], None]) -> list[list[dict]] | None:
+                checkpoint: Callable[[], None], loading: Callable[[float], None],
+                progress: Callable[[float], None]) -> list[list[dict]] | None:
     """Timed words for every card, or None when the aligner cannot be used."""
     if not settings.qwen_asr_runtime.is_file() or not (settings.qwen_aligner_model / "model.safetensors").is_file():
         return None
@@ -63,6 +64,14 @@ def align_cards(cards: list[dict], audio: Path, duration: float, folder: Path, l
     try:
         for line in controlled_lines(process, checkpoint):
             tail = [*tail, line.rstrip()][-10:]
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(event, dict) and "loading" in event:
+                loading(float(event["loading"]))
+            elif isinstance(event, dict) and "progress" in event:
+                progress(float(event["progress"]))
         code = process.wait()
     except BaseException:
         terminate_process(process); raise

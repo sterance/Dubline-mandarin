@@ -20,11 +20,15 @@ def main() -> None:
     spec = json.loads(args.manifest.read_text(encoding="utf-8"))
     os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
 
+    from app.services.worker_profile import loading
+    loaded = loading(sorted(Path(spec["aligner_model"]).glob("*.safetensors")), 2)
     import soundfile as sf
     import torch
     from qwen_asr import Qwen3ForcedAligner
+    loaded()
 
     model = Qwen3ForcedAligner.from_pretrained(spec["aligner_model"], dtype=torch.bfloat16, device_map="cuda:0")
+    loaded()
     results = []
     with sf.SoundFile(spec["audio"]) as reader:
         rate = reader.samplerate

@@ -22,7 +22,8 @@ def _checkpoint_ready(folder: Path) -> bool:
 
 def _run_aligned_worker(windows: list[dict], folder: Path, language: str | None,
                         asr_model: Path, aligner_model: Path, name: str,
-                        progress: Callable[[float, int], None], checkpoint: Callable[[], None]) -> list[dict]:
+                        progress: Callable[[float, int], None], checkpoint: Callable[[], None],
+                        loading: Callable[[float], None] = lambda value: None) -> list[dict]:
     runtime = settings.qwen_asr_runtime
     manifest = folder / f"qwen-asr-{name}-manifest.json"
     output = folder / f"asr-dialogue-map-{name}.json"
@@ -43,8 +44,11 @@ def _run_aligned_worker(windows: list[dict], folder: Path, language: str | None,
             tail.append(line.rstrip()); tail = tail[-20:]
             try:
                 event = json.loads(line)
-                progress(float(event["progress"]), int(event["window"]))
-            except (json.JSONDecodeError, KeyError, ValueError):
+                if "loading" in event:
+                    loading(float(event["loading"]))
+                else:
+                    progress(float(event["progress"]), int(event["window"]))
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
                 continue
         code = process.wait()
     except BaseException:
@@ -62,7 +66,8 @@ def _agreement(first: list[dict], second: list[dict]) -> float:
 
 
 def transcribe_aligned(windows: list[dict], folder: Path, language: str | None,
-                       progress: Callable[[float, int], None], checkpoint: Callable[[], None]) -> list[dict] | None:
+                       progress: Callable[[float, int], None], checkpoint: Callable[[], None],
+                       loading: Callable[[float], None] = lambda value: None) -> list[dict] | None:
     runtime = settings.qwen_asr_runtime
     asr_model = settings.qwen_asr_model
     escalation_model = settings.qwen_asr_escalation_model
@@ -73,8 +78,10 @@ def transcribe_aligned(windows: list[dict], folder: Path, language: str | None,
     if language and language not in ALIGNER_LANGUAGES:
         return None
     indexed = [{**window, "window_id": index} for index, window in enumerate(windows)]
-    primary = _run_aligned_worker(indexed, folder, language, asr_model, aligner_model,
-                                  "primary", progress, checkpoint)
+    # Unclear scenes are heard again by the larger model, when it is installed.
+    first = .8 if _checkpoint_ready(escalation_model) else 1.0
+    primary = _run_aligned_worker(indexed, folder, language, asr_model, aligner_model, "primary",
+                                  lambda value, index: progress(value * first, index), checkpoint, loading)
     by_window: dict[int, list[dict]] = {}
     for cue in primary:
         by_window.setdefault(int(cue.get("asr_window", -1)), []).append(cue)
@@ -86,7 +93,8 @@ def transcribe_aligned(windows: list[dict], folder: Path, language: str | None,
         return primary
     try:
         escalated = _run_aligned_worker([indexed[index] for index in sorted(low_ids)], folder, language,
-                                        escalation_model, aligner_model, "escalated", progress, checkpoint)
+                                        escalation_model, aligner_model, "escalated",
+                                        lambda value, index: progress(first + value * (1 - first), index), checkpoint)
     except RuntimeError as exc:
         for cue in primary:
             if int(cue.get("asr_window", -1)) in low_ids:

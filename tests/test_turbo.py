@@ -55,8 +55,8 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
     match = pipeline.match_acoustics
     monkeypatch.setattr(pipeline, "match_acoustics", (lambda *a: (matched.append(1), match(*a))[1]) if middle else unused)
 
-    def align(cards, *rest):
-        timed.append(len(cards))
+    def align(cards, audio, duration, folder, language, checkpoint, loading, progress):
+        timed.append(len(cards)); loading(1.0); progress(1.0)
         return [[{"word": word, "start": card["start"] + .1 + n * .2, "end": card["start"] + .3 + n * .2, "probability": 1.0}
                  for n, word in enumerate(card["text"].split())] for card in cards]
     monkeypatch.setattr(pipeline.subtitle_script, "align_cards", align if middle else unused)
@@ -75,8 +75,8 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
             progress((index + 1) / len(cues), index)
         return cues
 
-    def voice(manifest, folder, progress, checkpoint):
-        items = manifest["items"]; voiced.extend(items)
+    def voice(manifest, folder, progress, checkpoint, loading):
+        items = manifest["items"]; voiced.extend(items); loading(1.0)
         for number, item in enumerate(reversed(items), 1):
             rate = 22_050
             sf.write(item["raw"], .2 * np.sin(np.arange(int(rate * item["target"] * .9)) * .06), rate)
@@ -99,16 +99,23 @@ def test_a_whole_dub_runs_on_the_shortcut_settings(tmp_path, monkeypatch, shortc
                   "filename": film.name, "sidecars": [str(script)], "logs": [],
                   "options": {"target_language": "Chinese", "engine": "indextts", "audio_mode": "separate",
                               "output_dir": str(tmp_path / "finished")}})
-    shown, save = [], store.update
-    monkeypatch.setattr(store, "update", lambda *a, **k: (shown.append(str(k.get("stage"))), save(*a, **k))[1])
+    shown, bar, save = [], [], store.update
+    monkeypatch.setattr(store, "update", lambda *a, **k: (shown.append(str(k.get("stage"))),
+                                                          bar.append(k["progress"]) if "progress" in k else None, save(*a, **k))[2])
     pipeline.run_pipeline("one", store)
 
     job = store.get("one")
     assert not job.get("error"), job["error"]
     # The lines came back last to first; the count only climbs.
     assert [stage for stage in shown if stage.startswith(("Voicing line", "Second take"))] == [
-        "Voicing line 1 of 3", "Voicing line 2 of 3", "Voicing line 3 of 3",
-        "Second take of rushed line 1 of 2", "Second take of rushed line 2 of 2"]
+        "Voicing line 1 of 3 · 33%", "Voicing line 2 of 3 · 67%", "Voicing line 3 of 3 · 100%",
+        "Second take of rushed line 1 of 2 · 50%", "Second take of rushed line 2 of 2 · 100%"]
+    # Every step says how far it is, except those that are over at once or cannot be measured.
+    silent = {stage for stage in shown if stage != "None" and "%" not in stage}
+    assert silent <= {"Inspecting media", "Registering recurring characters across the whole film", "Finding the best dialogue source",
+                      "Prepared 4 Chinese voice lines", "Loading the speaker model", "Registering visible speakers and mouth motion",
+                      "Matched 2 source voices", "Translating", "Chinese dub ready to watch"}
+    assert bar == sorted(bar) and bar[-1] == 100                      # the bar never goes back
     assert job["qc"]["failures"] == []
     assert translated == [["The blue kettle is full of marbles.", "Who put them there?", "It was the gardener."]]
     # Nothing is flagged because a check was skipped; the second speaker really is uncertain.

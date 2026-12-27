@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import statistics
+from functools import partial
 from pathlib import Path
 from typing import Callable
 
@@ -39,7 +40,7 @@ from app.services.subtitles import (
 from app.services.tts import (analyze_context_emotions, discard_voice_worker, prepare_voice_worker, synthesize_qwen_fallback,
                               synthesize_voice_lines)
 from app.services.translation_qc import validate_translations
-from app.services.subprocess_control import controlled_lines, terminate_process
+from app.services.subprocess_control import FFMPEG_REPORT, controlled_lines, ffmpeg_seconds, part, percentages, terminate_process, then
 from app.store import JobStore
 
 
@@ -74,8 +75,12 @@ def _discard_partial(args: tuple[str, ...]) -> None:
             candidate.unlink(missing_ok=True)
 
 
-def run(*args: str) -> subprocess.CompletedProcess:
+def run(*args: str, progress: Callable[[float], None] | None = None, seconds: float = 0) -> subprocess.CompletedProcess:
+    """Run a program that pause and cancel can stop. FFmpeg can report ``progress`` through ``seconds`` of media."""
     checkpoint = getattr(_run_context, "checkpoint", None)
+    if progress:
+        args = (args[0], "-progress", "pipe:1", "-nostats", *args[1:])
+        checkpoint = checkpoint or (lambda: None)
     if checkpoint is None:
         return subprocess.run(args, check=True, capture_output=True, text=True,
                               encoding="utf-8", errors="replace")
@@ -86,6 +91,11 @@ def run(*args: str) -> subprocess.CompletedProcess:
     output: list[str] = []
     try:
         for line in controlled_lines(process, checkpoint):
+            if progress and FFMPEG_REPORT.match(line):
+                reached = ffmpeg_seconds(line)
+                if reached is not None:
+                    progress(reached / max(seconds, .001))
+                continue
             output.append(line)
         code = process.wait()
     except BaseException:
@@ -266,6 +276,12 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             raise RuntimeError("CUDA is unavailable; this local film pipeline requires the NVIDIA GPU")
         if 0 < preflight.get("gpu_free_mb", 0) < 6500:
             log(f"Only {preflight['gpu_free_mb']} MB GPU memory is free; close GPU-heavy applications if a model fails")
+
+        def step(start: float, end: float, label: str) -> Callable[[float], None]:
+            report = percentages(update, start, end - start, label)
+            report(0)
+            return report
+
         update(2, "Inspecting media")
         probe = probe_media(source)
         duration = media_duration(probe)
@@ -322,10 +338,10 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             log(f"Audio-track warning: {warning}")
 
         if settings.dub_detect_language:
-            update(2.5, "Identifying the spoken language")
+            listening = step(2.5, 3, "Identifying the spoken language")
             with gpu_stage(folder, "Whisper language identification", checkpoint, minimum_free_mb=2500):
                 detection = detect_language(source, int(working_audio["index"]), duration, folder, checkpoint,
-                                            options.get("whisper_model"))
+                                            options.get("whisper_model"), listening)
         else:
             chosen = str(options.get("source_language") or "auto")
             chosen = "English" if chosen.lower() == "auto" else chosen
@@ -406,9 +422,10 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             # first packet) so cue times, the mix and the picture share one origin even when the
             # audio starts a frame or two after the video.
             run("ffmpeg", "-y", "-v", "error", "-i", str(source), "-map", f"0:{working_audio['index']}",
-                "-vn", "-af", "aresample=async=1:first_pts=0", "-ar", "48000", "-c:a", "flac", str(working_soundtrack))
+                "-vn", "-af", "aresample=async=1:first_pts=0", "-ar", "48000", "-c:a", "flac", str(working_soundtrack),
+                progress=step(4.5, 7, "Reading the soundtrack from the video"), seconds=duration)
         if music_and_effects and not music_and_effects.is_file():
-            update(7, "Separating music and effects from the original voices")
+            update(7, "Separating music and effects · 0%")
             # Renamed only when finished, so a run closed half-way never leaves half a background behind.
             unfinished, original_voices = folder / "music-and-effects.partial.flac", folder / "original-voices.partial.flac"
             with gpu_stage(folder, "Bandit music and effects separation", checkpoint):
@@ -475,9 +492,9 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
 
         primary_audio = folder / "dialogue-primary-24k.flac"
         if not primary_audio.exists():
-            update(24, "Preparing clean dialogue for understanding")
             run("ffmpeg", "-y", "-v", "error", "-i", str(dialogue_source), "-vn", "-ac", "1",
-                "-ar", str(SAMPLE_RATE), "-c:a", "flac", str(primary_audio))
+                "-ar", str(SAMPLE_RATE), "-c:a", "flac", str(primary_audio),
+                progress=step(24, 26, "Preparing clean dialogue for understanding"), seconds=duration)
         recovery_audio = folder / "dialogue-recovery-24k.flac"
         recovery_stem = folder / "recovery-vocals.flac"
         if audio_mode == "separate" and recovery_stem.exists() and not recovery_audio.exists():
@@ -563,12 +580,11 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 early = EarlyTranslation(translate, cues, checkpoint)
         # Lines still to be merged are measured afterwards, as whole utterances.
         if all(cue.get("utterance") for cue in cues) and any("source_performance" not in cue for cue in cues):
-            update(34.8, "Measuring source rhythm, pitch, pauses, and position")
+            measuring = step(34.8, 35, "Measuring source rhythm, pitch, pauses, and position")
             # Measure the same per-cue source selected by the confidence gate.  The
             # pristine cinematic stem can be silent for distant/PA dialogue that was
             # deliberately recovered from the vocal model.
-            analyze_performance(reference_audio, cues,
-                                working_soundtrack)
+            analyze_performance(reference_audio, cues, working_soundtrack, measuring)
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
         if any("dialogue_leakage" not in cue for cue in cues):
             measure_dialogue_leakage(cues, reference_audio, background_stem)
@@ -579,7 +595,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         release_whisper_models()
         speaker_reference_dir = folder / "speaker-references"
         if any("speaker_id" not in cue for cue in cues) or not list(speaker_reference_dir.glob("voice-*.wav")):
-            update(35, "Matching lines to consistent voices")
+            update(35, "Loading the speaker model")
             diarization = diarize(
                 reference_audio, folder,
                 lambda value: update(35 + value * 1.2, f"Mapping speaker turns · {value * 100:.0f}%"), checkpoint,
@@ -609,7 +625,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                     f"{visual.get('created_visual_voices', 0)} anonymous visual voice(s)")
             else:
                 log("No reliable visual speaker anchors; retained full-film audio assignments")
-            analyze_speakers(reference_audio, cues, speaker_reference_dir)
+            analyze_speakers(reference_audio, cues, speaker_reference_dir, step(36.8, 37, "Matching lines to consistent voices"))
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
             update(37, f"Matched {len(set(cue['speaker_id'] for cue in cues))} source voices", cues=cues)
         speaker_references = {
@@ -628,8 +644,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 write_lexicon(lexicon, folder / "entity-lexicon.json")
                 log(f"Title lexicon: {len(lexicon['entries'])} entit(y/ies), {rewrites} mention(s) canonicalized"
                     + ("; " + ", ".join(f"{e['canonical']}←{'/'.join(e['aliases'])}" for e in lexicon["entries"] if e["aliases"])[:300] if rewrites else ""))
-            update(37.05, "Measuring source rhythm, pitch, pauses, and position per utterance")
-            analyze_performance(reference_audio, cues, working_soundtrack)
+            analyze_performance(reference_audio, cues, working_soundtrack,
+                                step(37, 37.2, "Measuring source rhythm, pitch, pauses, and position per utterance"))
             measure_dialogue_leakage(cues, reference_audio, background_stem)
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
             store.update(job_id, cues=cues)
@@ -639,7 +655,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         if early:
             update(37.2, "Translating")
             early.finish(cues, checkpoint, lambda value, index: update(37.2 + value * 0.7,
-                f"Translating line {index + 1} of {len(cues)}"))
+                f"Translating line {index + 1} of {len(cues)} · {value:.0%}"))
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
             store.update(job_id, cues=cues)
         if any("adaptation_confidence" not in cue for cue in cues):
@@ -647,7 +663,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             cues = adapt_dialogue(
                 cues, folder,
                 lambda value, index: update(37.2 + value * 0.7,
-                    f"{'Adapting difficult' if settings.dub_fit_wording else 'Translating'} line {index + 1} of {len(cues)}"), checkpoint,
+                    f"{'Adapting difficult' if settings.dub_fit_wording else 'Translating'} line {index + 1} of {len(cues)} · {value:.0%}"), checkpoint,
                 target_language=target_language,
             )
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -656,7 +672,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             cues = validate_translations(
                 cues, folder,
                 lambda value, index: update(37.8 + value * .2,
-                    f"Independent bilingual QC · line {index + 1} of {len(cues)}"), checkpoint,
+                    f"Independent bilingual QC · line {index + 1} of {len(cues)} · {value:.0%}"), checkpoint,
                 target_language=target_language,
             )
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -669,7 +685,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                     [emotion_context(cues, index) for index in unread], emotion_mode,
                     options.get("engine") == "preview", folder,
                     lambda value, index: update(38 + value * 3,
-                        f"Understanding scene emotion {index + 1} of {len(unread)}"),
+                        f"Understanding scene emotion {index + 1} of {len(unread)} · {value:.0%}"),
                     checkpoint,
                 )
             for index, detected in zip(unread, results, strict=True):
@@ -683,7 +699,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             log(f"Read the emotion of {len(unread)} line(s) from the text; the others follow the original performance")
             cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
 
-        update(42, "Loading Qwen3-TTS for primary synthesis" if voice_engine == "qwen-tts" else "Loading IndexTTS in 8 GB VRAM mode")
+        sampling = step(42, 43, "Preparing a voice sample for each line")
         fallback_refs = folder / "references"
         emotion_refs = folder / "emotion-references"
         generated = folder / "generated"
@@ -721,6 +737,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         tts_items = []
         for index, cue in enumerate(cues):
             checkpoint()
+            sampling(index / total)
             line_number = index + 1
             if cue.get("nonverbal_filler"):
                 silent_seconds = max(0.24, float(cue["end"]) - float(cue["start"]))
@@ -796,10 +813,9 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 **({"second_take": event["second_take"]} if event.get("second_take") else {}),
             }
             persist_cues(completed_index)
-            update(44 + value * 36,
-                   f"Second take of rushed line {second_done(completed_index)} of {event['rushed_lines']}" if event.get("second_take")
-                   else f"Voicing line {first_done(completed_index)} of {len(tts_items)}",
-                   current_cue=completed_index + 1)
+            what, done, lines = (("Second take of rushed line", second_done(completed_index), event["rushed_lines"])
+                                 if event.get("second_take") else ("Voicing line", first_done(completed_index), len(tts_items)))
+            update(44 + value * 36, f"{what} {done} of {lines} · {done / lines:.0%}", current_cue=completed_index + 1)
 
         engine_label = "Qwen3-TTS" if voice_engine == "qwen-tts" else "IndexTTS"
         store.update(job_id, synthesis={
@@ -808,7 +824,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             "lengthen_short_takes": settings.dub_lengthen_short_takes,
         })
 
-        def synthesize(items: list[dict], stage_name: str, progress: Callable[[dict], None]) -> None:
+        def synthesize(items: list[dict], stage_name: str, progress: Callable[[dict], None],
+                       loading: Callable[[float], None] = lambda value: None) -> None:
             """Voice ``items`` with the engine chosen for the target language (all passes)."""
             with gpu_stage(folder, f"{engine_label} {stage_name}", checkpoint):
                 if voice_engine == "qwen-tts":
@@ -818,7 +835,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                                            f"{target_language} synthesis")
                 else:
                     synthesize_voice_lines({"engine": options.get("engine", "indextts"), "items": items},
-                                           folder, progress, checkpoint)
+                                           folder, progress, checkpoint, loading)
             wanted = {int(item["cue_index"]) for item in items}
             measured = sum(1 for index in wanted if cues[index].get("qc", {}).get("stretch_percent") is not None)
             log(f"{engine_label} {stage_name}: {measured} of {len(wanted)} line(s) returned timing metrics")
@@ -827,7 +844,11 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                                    "timing metrics; refusing to continue with unverifiable takes")
 
         items_by_cue = {int(item["cue_index"]): item for item in tts_items}
-        synthesize(tts_items, "primary synthesis", voice_progress)
+        if voice_engine == "qwen-tts":
+            update(43, "Loading the voice model")
+            synthesize(tts_items, "primary synthesis", voice_progress)
+        else:
+            synthesize(tts_items, "primary synthesis", voice_progress, step(43, 44, "Loading the voice model"))
         second_takes = [cue["qc"]["second_take"] for cue in cues if (cue.get("qc") or {}).get("second_take")]
         if second_takes:
             log(f"Second takes: {len(second_takes)} rushed line(s) tried again, {second_takes.count('used')} improved")
@@ -848,7 +869,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             cues = adapt_dialogue(
                 cues, folder,
                 lambda value, index: update(80.2 + value * 0.3,
-                    f"Rewriting timing outlier {index + 1}"), checkpoint,
+                    f"Rewriting timing outlier {index + 1} · {value:.0%}"), checkpoint,
                 target_language=target_language,
             )
             for cue in cues:
@@ -880,7 +901,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                     "adapted_retry": True,
                 }
                 update(80.5 + float(event["progress"]) * 0.5,
-                       f"Resynthesizing corrected line {corrected_done(cue_index)} of {len(retry_items)}",
+                       f"Resynthesizing corrected line {corrected_done(cue_index)} of {len(retry_items)} · {float(event['progress']):.0%}",
                        current_cue=cue_index + 1)
 
             synthesize(retry_items, "timing retries", retry_progress)
@@ -928,7 +949,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 code = int(event["cue_index"] if "cue_index" in event else event["index"])
                 index, k = code % 100000, code // 100000
                 measured_candidates.setdefault(index, {})[k] = event
-                update(80.6 + float(event["progress"]) * 0.2, f"Measuring alternative phrasings for line {index + 1}")
+                update(80.6 + float(event["progress"]) * 0.2, f"Measuring alternative phrasings for line {index + 1} · {float(event['progress']):.0%}")
 
             if candidate_items:
                 update(80.6, f"Voicing {len(candidate_items)} alternative phrasing(s) for {len(texts_by_cue)} poorly fitting line(s)")
@@ -990,7 +1011,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 cue["_skip_adaptation"] = index not in short_set
             cues = adapt_dialogue(
                 cues, folder,
-                lambda value, index: update(80.6 + value * 0.1, f"Rewriting short line {index + 1}"), checkpoint,
+                lambda value, index: update(80.6 + value * 0.1, f"Rewriting short line {index + 1} · {value:.0%}"), checkpoint,
                 target_language=target_language,
             )
             fuller_items = []
@@ -1018,7 +1039,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                     "lengthened_retry": True,
                 }
                 update(80.7 + float(event["progress"]) * 0.2,
-                       f"Resynthesizing lengthened line {fuller_done(cue_index)} of {len(fuller_items)}", current_cue=cue_index + 1)
+                       f"Resynthesizing lengthened line {fuller_done(cue_index)} of {len(fuller_items)} · {float(event['progress']):.0%}", current_cue=cue_index + 1)
 
             synthesize(fuller_items, "length retries", fuller_progress)
             persist_cues(force=True)
@@ -1029,7 +1050,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 backtranscribe_lines(
                     cues, fitted, folder,
                     lambda value, index: update(80.9 + value * 0.1,
-                        f"Verifying spoken words · line {index + 1} of {total}"), checkpoint,
+                        f"Verifying spoken words · line {index + 1} of {total} · {value:.0%}"), checkpoint,
                     language_code=iso1(target_language),
                 )
         word_failures = [
@@ -1065,7 +1086,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                     "word_retry": True,
                 })
                 update(81 + float(event["progress"]) * 0.3,
-                       f"Regenerating word mismatch · line {word_retry_done(cue_index)} of {len(word_retry_items)}",
+                       f"Regenerating word mismatch · line {word_retry_done(cue_index)} of {len(word_retry_items)} · {float(event['progress']):.0%}",
                        current_cue=cue_index + 1)
 
             synthesize(word_retry_items, "intelligibility retries", word_retry_progress)
@@ -1074,7 +1095,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 backtranscribe_lines(
                     cues, fitted, folder,
                     lambda value, index: update(81.3 + value * 0.2,
-                        f"Rechecking spoken words · line {index + 1} of {total}"), checkpoint,
+                        f"Rechecking spoken words · line {index + 1} of {total} · {value:.0%}"), checkpoint,
                     language_code=iso1(target_language),
                 )
         # Measure identity before deciding whether the secondary engine is useful;
@@ -1114,7 +1135,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             def qwen_progress(event: dict) -> None:
                 cue_index = int(event["cue_index"]); qwen_metrics[cue_index] = event
                 update(81.45 + float(event["progress"]) * .15,
-                       f"Generating alternative engine take · line {cue_index + 1}")
+                       f"Generating alternative engine take · line {cue_index + 1} · {float(event['progress']):.0%}")
 
             try:
                 with gpu_stage(folder, "Qwen3-TTS fallback synthesis", checkpoint):
@@ -1130,7 +1151,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 with gpu_stage(folder, "Whisper alternate-take QC", checkpoint):
                     backtranscribe_lines(qwen_cues, qwen_dir, qwen_qc,
                         lambda value, index: update(81.6 + value * .08,
-                            f"Checking alternative take · line {index + 1} of {total}"), checkpoint, language_code=iso1(target_language))
+                            f"Checking alternative take · line {index + 1} of {total} · {value:.0%}"), checkpoint, language_code=iso1(target_language))
                 score_speaker_similarity(cues, fitted, speaker_references)
                 score_speaker_similarity(qwen_cues, qwen_dir, speaker_references)
                 for index in fallback_failures:
@@ -1147,21 +1168,18 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                         cues[index]["qc"]["tts_engine"] = "Qwen3-TTS 1.7B Base fallback"
                         cues[index]["qc"]["engine_selection_margin"] = round(alternate_score - current_score, 3)
         if settings.dub_check_voices:
-            update(81.5, "Checking voice identity against each character")
-            score_speaker_similarity(cues, fitted, speaker_references)
+            score_speaker_similarity(cues, fitted, speaker_references,
+                                     step(81.7, 82, "Checking voice identity against each character"))
         checkpoint()
         matched = fitted
         if settings.dub_match_tone:
             matched = folder / "acoustically-matched"
-            update(82, "Matching dialogue tone, distance, and room sound")
-            match_acoustics(cues, fitted, matched, reference_audio)
-        update(82.6, "Running automatic line quality checks")
-        cue_qc = inspect_cues(cues, matched)
+            match_acoustics(cues, fitted, matched, reference_audio, step(82, 82.6, "Matching dialogue tone, distance, and room sound"))
+        cue_qc = inspect_cues(cues, matched, step(82.6, 83, "Running automatic line quality checks"))
         cues_path.write_text(json.dumps(cues, indent=2, ensure_ascii=False), encoding="utf-8")
         voice = folder / "english-dialogue.flac"
-        update(83, "Placing every line on the original timeline")
-        render_timeline(cues, matched, voice, duration,
-                        reference_audio if audio_mode == "separate" else None)
+        render_timeline(cues, matched, voice, duration, reference_audio if audio_mode == "separate" else None,
+                        step(83, 88, "Placing every line on the original timeline"))
         checkpoint()
 
         mixed = folder / "english-mix.flac"
@@ -1174,17 +1192,18 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             log(f"Source balance match: median correction {balance['median_db']:+.1f} dB over {balance['cues']} cue(s)"
                 f" (range {balance['min_db']:+.1f}…{balance['max_db']:+.1f})")
             voice = balanced
-        update(89, "Balancing dialogue with the source soundtrack")
+        balancing = step(89, 92, "Balancing dialogue with the source soundtrack")
         if music_and_effects:
             bed = folder / "music-effects-and-shouts.flac"
             shouts = keep_original_shouts(working_soundtrack, music_and_effects, cues, bed)
+            balancing(.1)
             mastering = mix_audio(working_soundtrack, voice, mixed, duration, "separate", bed,
-                                  options.get("mastering_preset", "broadcast"))
+                                  options.get("mastering_preset", "broadcast"), part(balancing, .1, 1))
             bed.unlink(missing_ok=True)
             log(f"The original music and effects play under the dub; {shouts} shout(s) keep the original voice")
         else:
             mastering = mix_audio(working_soundtrack, voice, mixed, duration, audio_mode, background_stem,
-                                  options.get("mastering_preset", "broadcast"))
+                                  options.get("mastering_preset", "broadcast"), balancing)
 
         output, preview = folder / "dubbed-english.mkv", folder / "preview.mp4"
         try:
@@ -1195,8 +1214,8 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                 with gpu_stage(folder, "MuseTalk selective lip finishing", checkpoint):
                     video_override, lipsync_summary = apply_selective_lipsync(
                         source, cues, matched, folder,
-                        lambda value, index: update(89 + value * 5,
-                            f"Finishing visible lip sync · line {index + 1} of {total}"), checkpoint,
+                        lambda value, index: update(92 + value * 3,
+                            f"Finishing visible lip sync · line {index + 1} of {total} · {value:.0%}"), checkpoint,
                     )
         except Exception as exc:
             video_override = None
@@ -1208,14 +1227,13 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             log(f"Lip-sync ({lipsync_summary.get('engine', 'musetalk')}): {lipsync_summary['completed']} of {lipsync_summary['selected']} eligible utterance(s) rendered"
                 + (f"; skipped {sum(skipped.values())} (" + ", ".join(f"{v} {k}" for k, v in skipped.items()) + ")" if skipped else "")
                 + ("" if lipsync_summary.get("ready", True) else "; MuseTalk runtime not installed"))
-        update(95, "Writing the subtitles")
-        exports = write_exports(folder, cues, matched, duration, target_language)
-        update(95.5, "Putting the dub and its subtitles with the video")
-        review.make_pending(run, source, mixed, exports, output, target_language, video_override)
-        update(96, "Checking the finished video")
+        exports = write_exports(folder, cues, matched, duration, target_language, step(95, 95.5, "Writing the subtitles"))
+        joining = step(95.5, 96, "Putting the dub and its subtitles with the video")
+        review.make_pending(partial(run, progress=joining, seconds=duration), source, mixed, exports, output, target_language, video_override)
+        checking = step(96, 97, "Checking the finished video")
         final_qc = media_qc(
             output, duration, None, checkpoint, expected_language=iso2(target_language),
-            measure_loudness=settings.dub_measure_loudness,
+            measure_loudness=settings.dub_measure_loudness, progress=checking,
         )
         final_qc["mastering"] = mastering
         final_qc["visual_lipsync"] = lipsync_summary
@@ -1227,21 +1245,17 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
         )
         for cue in cues:
             cue["status"] = "complete"
-        shown = 0.0
+        preparing = step(97, 99, "Preparing the player")
 
         def preview_progress(value: float) -> None:
-            nonlocal shown
             checkpoint()
-            if value - shown >= .05:
-                shown = value
-                update(97 + value * 2, "Preparing the player")
-        update(97, "Preparing the player")
+            preparing(value)
         review.make_preview(output, preview, preview_progress)
-        update(99, "Saving to the output folder")
+        copying = step(99, 100, "Saving to the output folder")
         # A folder that cannot be written to does not lose the dub: it stays playable from the work folder.
         delivery_error = None
         try:
-            output = saving.save_pending(job, output)
+            output = saving.save_pending(job, output, copying)
         except (OSError, saving.CannotSave) as exc:
             delivery_error = str(exc)
         elapsed = active_seconds()
@@ -1328,13 +1342,11 @@ def build_cues(source: Path, audio: Path, folder: Path, job: dict, probe: dict, 
         if lines:
             return lines, f"{source_label} · {script_note}"
     if parsed:
-        update(26.5, "Checking subtitle timing against the audio")
         parsed, song_marks = synchronise_subtitles(parsed, song_marks, audio, folder, options,
-                                                   checkpoint, update, log)
+                                                   checkpoint, update, log, (26, 28))
         if not parsed:
             source_label = ""
     checkpoint()
-    update(28, "Building a source-language dialogue map with word timing")
     cues = transcribe_long_audio(audio, folder, options.get("whisper_model", "turbo"), checkpoint, update,
                                  subtitle_hints=parsed)
     # Subtitles can only stand in for the dub text when the target is English:
@@ -1379,24 +1391,27 @@ def cues_from_script(parsed: list[dict], audio: Path, folder: Path, options: dic
     """
     duration = audio_duration(audio)
 
-    def timed_cards(cards: list[dict]) -> tuple[list[dict], list[list[dict]] | None]:
+    def timed_cards(cards: list[dict], start: float) -> tuple[list[dict], list[list[dict]] | None]:
         cards = within_film(cards, duration)
         if not cards or not settings.dub_align_subtitles:
             return cards, None
+        loading = percentages(update, start, 1, "Loading the subtitle timing model")
+        timing = percentages(update, start + 1, 1, "Timing the subtitle lines against the audio")
+        loading(0)
         try:
-            return cards, subtitle_script.align_cards(cards, audio, duration, folder, "English", checkpoint)
+            return cards, subtitle_script.align_cards(cards, audio, duration, folder, "English", checkpoint,
+                                                      then(loading, timing), timing)
         except RuntimeError as exc:
             log(f"Subtitle lines keep the file's own times: {str(exc)[-300:]}")
             return cards, None
 
-    update(27, "Timing the subtitle lines against the audio")
-    cards, timed = timed_cards(parsed)
+    cards, timed = timed_cards(parsed, 26)
     if timed is not None and subtitle_script.misplaced_share(cards, timed) > subtitle_script.MAX_MISPLACED:
         log("The subtitle times do not fit this video; listening once to find the difference")
-        parsed, marks = synchronise_subtitles(parsed, marks, audio, folder, options, checkpoint, update, log)
+        parsed, marks = synchronise_subtitles(parsed, marks, audio, folder, options, checkpoint, update, log, (28, 32))
         if not parsed:
             return [], ""
-        cards, timed = timed_cards(parsed)
+        cards, timed = timed_cards(parsed, 32)
     lines = subtitle_script.lines_from_cards(cards, timed, "English",
                                              str(options.get("target_language", "English")) == "English", duration)
     if not lines:
@@ -1570,7 +1585,8 @@ def emotion_context(cues: list[dict], index: int) -> str:
 
 
 def transcribe_long_audio(audio: Path, folder: Path, model_name: str, checkpoint: Callable,
-                          update: Callable, subtitle_hints: list[dict] | None = None) -> list[dict]:
+                          update: Callable, subtitle_hints: list[dict] | None = None, bar: tuple[float, float] = (28, 34),
+                          label: str = "Writing down the original dialogue with word timing") -> list[dict]:
     source_value = "auto"
     language_file = folder / "source-language.txt"
     if language_file.exists():
@@ -1584,12 +1600,14 @@ def transcribe_long_audio(audio: Path, folder: Path, model_name: str, checkpoint
                 return cached
         except (OSError, ValueError, json.JSONDecodeError):
             pass
+    loading = percentages(update, bar[0], .5, "Loading the speech recognition model")
+    listening = percentages(update, bar[0] + .5, bar[1] - bar[0] - .5, label)
     windows = prepare_asr_windows(audio, folder, subtitle_hints or [])
+    loading(0)
     try:
         aligned = transcribe_aligned(
             windows, folder, language_name,
-            lambda value, index: update(28 + value * 5,
-                f"Transcribing and force-aligning scene {index + 1} of {len(windows)}"), checkpoint,
+            lambda value, index: listening(value), checkpoint, then(loading, listening),
         )
     except RuntimeError as exc:
         # Auto-detected languages outside the forced aligner's set must cross a
@@ -1623,8 +1641,7 @@ def transcribe_long_audio(audio: Path, folder: Path, model_name: str, checkpoint
             tail.append(line.rstrip()); tail = tail[-25:]
             try:
                 event = json.loads(line)
-                update(28 + float(event["progress"]) * 5,
-                       f"Building word-level dialogue map · chunk {int(event['chunk']) + 1} of {len(files)}")
+                listening(float(event["progress"]))
             except (json.JSONDecodeError, KeyError, ValueError):
                 continue
         code = process.wait()
@@ -1636,7 +1653,7 @@ def transcribe_long_audio(audio: Path, folder: Path, model_name: str, checkpoint
 
 
 def synchronise_subtitles(parsed: list[dict], marks: list[tuple[float, float]], audio: Path, folder: Path, options: dict,
-                          checkpoint: Callable, update: Callable, log: Callable
+                          checkpoint: Callable, update: Callable, log: Callable, bar: tuple[float, float]
                           ) -> tuple[list[dict], list[tuple[float, float]]]:
     """Listen once without the subtitles, then move them to where their words were heard."""
     probe_folder = folder / "subtitle-sync"
@@ -1644,8 +1661,7 @@ def synchronise_subtitles(parsed: list[dict], marks: list[tuple[float, float]], 
     shutil.copyfile(folder / "source-language.txt", probe_folder / "source-language.txt")
     whole = [{"start": 0.0, "end": audio_duration(audio)}]
     heard = transcribe_long_audio(audio, probe_folder, options.get("whisper_model", "turbo"), checkpoint,
-                                  lambda value, stage: update(26.5, "Checking subtitle timing against the audio"),
-                                  subtitle_hints=whole)
+                                  update, subtitle_hints=whole, bar=bar, label="Checking subtitle timing against the audio")
     words = [word for cue in heard for word in cue.get("words") or []]
     report = subtitle_sync.measure_sync(parsed, words)
     log(subtitle_sync.describe(report))
@@ -1958,7 +1974,8 @@ def seed_from_job(folder: Path, seed_folder: Path, tier: str) -> int:
 
 
 def render_timeline(cues: list[dict], fitted_dir: Path, output: Path, duration: float,
-                    nonverbal_source: Path | None = None) -> None:
+                    nonverbal_source: Path | None = None,
+                    progress: Callable[[float], None] = lambda value: None) -> None:
     import numpy as np
     import soundfile as sf
     sample_count = int(round(duration * SAMPLE_RATE))
@@ -2011,6 +2028,7 @@ def render_timeline(cues: list[dict], fitted_dir: Path, output: Path, duration: 
                     mix[left + lead:right - trail] = 0
                     mix[right - trail:right] *= np.linspace(0, 1, trail)
     for index, cue in enumerate(cues, 1):
+        progress(.6 * index / len(cues))
         line = fitted_dir / f"{int(cue.get('_audio_line', index)):06d}.wav"
         frames, rate = sf.read(line, dtype="float32", always_2d=True)
         if rate != SAMPLE_RATE:
@@ -2038,12 +2056,13 @@ def render_timeline(cues: list[dict], fitted_dir: Path, output: Path, duration: 
     with sf.SoundFile(output, "w", samplerate=SAMPLE_RATE, channels=2 if stereo else 1, subtype=subtype) as writer:
         for start in range(0, sample_count, SAMPLE_RATE * 60):
             writer.write(np.clip(mix[start:start + SAMPLE_RATE * 60] * gain, -0.98, 0.98))
+            progress(.6 + .4 * min(1.0, (start + SAMPLE_RATE * 60) / sample_count))
     del mix
     scratch.unlink(missing_ok=True)
 
 
 def match_acoustics(cues: list[dict], fitted_dir: Path, output_dir: Path,
-                    source_audio: Path | None = None) -> None:
+                    source_audio: Path | None = None, progress: Callable[[float], None] = lambda value: None) -> None:
     """Apply source-derived match EQ and conservative room/level integration."""
     import soundfile as sf
     import numpy as np
@@ -2059,6 +2078,7 @@ def match_acoustics(cues: list[dict], fitted_dir: Path, output_dir: Path,
 
     output_dir.mkdir(exist_ok=True)
     for index, cue in enumerate(cues, 1):
+        progress((index - 1) / len(cues))
         source = fitted_dir / f"{index:06d}.wav"; output = output_dir / source.name
         if output.is_file():
             continue
@@ -2144,12 +2164,13 @@ def keep_original_shouts(film: Path, background: Path, cues: list[dict], output:
 
 
 def mix_audio(source: Path, voice: Path, output: Path, duration: float, mode: str,
-              background: Path | None = None, mastering_preset: str = "broadcast") -> dict:
+              background: Path | None = None, mastering_preset: str = "broadcast",
+              progress: Callable[[float], None] | None = None) -> dict:
     premaster = output.with_name(output.stem + "-premaster.flac")
     if mode == "replace":
         run("ffmpeg", "-y", "-v", "error", "-i", str(voice), "-t", f"{duration:.3f}",
-            "-ar", "48000", "-c:a", "flac", "-sample_fmt", "s32", str(premaster))
-        return master_audio(premaster, output, voice, mastering_preset)
+            "-ar", "48000", "-c:a", "flac", "-sample_fmt", "s32", str(premaster), progress=part(progress, 0, .4), seconds=duration)
+        return master_audio(premaster, output, voice, mastering_preset, duration, part(progress, .4, 1))
     if mode == "separate" and background and background.is_file():
         bed_source = background
         bed_probe = probe_media(background)
@@ -2188,17 +2209,18 @@ def mix_audio(source: Path, voice: Path, output: Path, duration: float, mode: st
             "[ducked][voice]amix=inputs=2:duration=longest:dropout_transition=0,alimiter=limit=0.95:level=0[mix]"
         )
     run("ffmpeg", "-y", "-v", "error", "-i", str(bed_source), "-i", str(voice), "-filter_complex", graph,
-        "-map", "[mix]", "-t", f"{duration:.3f}", "-ar", "48000", "-c:a", "flac", "-sample_fmt", "s32", str(premaster))
-    return master_audio(premaster, output, voice, mastering_preset)
+        "-map", "[mix]", "-t", f"{duration:.3f}", "-ar", "48000", "-c:a", "flac", "-sample_fmt", "s32", str(premaster),
+        progress=part(progress, 0, .4), seconds=duration)
+    return master_audio(premaster, output, voice, mastering_preset, duration, part(progress, .4, 1))
 
 
-def measured_lufs(path: Path) -> float | None:
-    result = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af",
-         "loudnorm=I=-24:TP=-2:LRA=18:print_format=json", "-f", "null", "NUL"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
-    matches = __import__('re').findall(r"\{[^{}]+\}", result.stderr, flags=__import__('re').S)
+def measured_lufs(path: Path, seconds: float = 0, progress: Callable[[float], None] | None = None) -> float | None:
+    try:
+        result = run("ffmpeg", "-hide_banner", "-nostats", "-i", str(path), "-af",
+                     "loudnorm=I=-24:TP=-2:LRA=18:print_format=json", "-f", "null", "NUL", progress=progress, seconds=seconds)
+    except subprocess.CalledProcessError:
+        return None
+    matches = __import__('re').findall(r"\{[^{}]+\}", result.stdout + result.stderr, flags=__import__('re').S)
     if not matches:
         return None
     try:
@@ -2207,12 +2229,12 @@ def measured_lufs(path: Path) -> float | None:
         return None
 
 
-def loudnorm_measure(path: Path, target: float, lra: float) -> dict:
+def loudnorm_measure(path: Path, target: float, lra: float, seconds: float = 0,
+                     progress: Callable[[float], None] | None = None) -> dict:
     """First pass of two-pass loudnorm: integrated loudness, true peak, LRA, threshold, offset."""
-    result = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", str(path), "-af",
-                             f"loudnorm=I={target}:TP=-1:LRA={lra}:print_format=json", "-f", "null", "-"],
-                            capture_output=True, text=True)
-    text = result.stderr
+    result = run("ffmpeg", "-nostdin", "-hide_banner", "-i", str(path), "-af",
+                 f"loudnorm=I={target}:TP=-1:LRA={lra}:print_format=json", "-f", "null", "-", progress=progress, seconds=seconds)
+    text = result.stdout + result.stderr
     start = text.rfind("{"); end = text.rfind("}")
     if start < 0 or end < start:
         raise RuntimeError("The loudness of the finished dub could not be measured: " + text[-300:])
@@ -2220,13 +2242,14 @@ def loudnorm_measure(path: Path, target: float, lra: float) -> dict:
     return {key: values.get(key, "0") for key in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")}
 
 
-def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> dict:
+def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str, seconds: float = 0,
+                 progress: Callable[[float], None] | None = None) -> dict:
     """Measure the finished mix and apply the one gain that brings it to the preset's loudness."""
     import numpy as np
     if preset == "preserve":
         shutil.copyfile(premaster, output)
         premaster.unlink(missing_ok=True)
-        return {"preset": "preserve", "target": None, "dialogue_lufs": measured_lufs(dialogue)}
+        return {"preset": "preserve", "target": None, "dialogue_lufs": measured_lufs(dialogue, seconds, progress)}
     if preset in {"broadcast", "web"}:
         target, lra = (-23.0, 18) if preset == "broadcast" else (-16.0, 11)
         result = {"preset": "EBU broadcast" if preset == "broadcast" else "web", "target_lufs": target, "true_peak_target_dbtp": -1.0,
@@ -2236,7 +2259,7 @@ def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> 
             # by the limiter. At -16 LUFS a dialogue-led programme needed ~+14 dB and speech
             # peaks were limited by ~3 dB while the quieter bed passed untouched (dialogue/bed
             # ratio 17.6 -> 14.2 dB). The programme may land below target; that is reported.
-            measured = loudnorm_measure(premaster, target, lra)
+            measured = loudnorm_measure(premaster, target, lra, seconds, part(progress, 0, .5))
             if not np.isfinite(float(measured["input_i"])):
                 raise RuntimeError("The finished dub is silent, so its loudness cannot be set")
             wanted = target - float(measured["input_i"])
@@ -2250,7 +2273,7 @@ def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> 
             # Two-pass loudnorm: measure, then apply ONE static gain (linear=true). One-pass
             # loudnorm is a dynamic gain rider that lifts near-silence by tens of dB
             # (EXP-AUDIO-001: -45 dB stems surfacing at -30 dB in the delivered track).
-            measured = loudnorm_measure(premaster, target, lra)
+            measured = loudnorm_measure(premaster, target, lra, seconds, part(progress, 0, .5))
             audio_filter = (f"loudnorm=I={target}:TP=-1:LRA={lra}:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}"
                             f":measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}"
                             f":offset={measured['target_offset']}:linear=true,alimiter=limit=0.891:level=0")
@@ -2260,7 +2283,7 @@ def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> 
     else:
         # Cinema/localization preset: set program gain from dialogue-gated content,
         # then protect the full program at -2 dBTP.
-        dialogue_lufs = measured_lufs(dialogue)
+        dialogue_lufs = measured_lufs(dialogue, seconds, part(progress, 0, .5))
         gain = float(__import__('numpy').clip(-27.0 - (dialogue_lufs if dialogue_lufs is not None else -27.0), -12, 12))
         audio_filter = f"volume={gain:.3f}dB,alimiter=limit=0.794:level=0"
         result = {"preset": "cinema dialogue-gated", "target_dialogue_lufs": -27.0,
@@ -2268,7 +2291,7 @@ def master_audio(premaster: Path, output: Path, dialogue: Path, preset: str) -> 
                   "dialogue_lufs_after_gain": round((dialogue_lufs or -27.0) + gain, 2),
                   "program_gain_db": round(gain, 3), "true_peak_target_dbtp": -2.0}
     run("ffmpeg", "-y", "-v", "error", "-i", str(premaster), "-af", audio_filter,
-        "-ar", "48000", "-c:a", "flac", "-sample_fmt", "s32", str(output))
+        "-ar", "48000", "-c:a", "flac", "-sample_fmt", "s32", str(output), progress=part(progress, .5, 1), seconds=seconds)
     if not settings.dub_extra_exports:
         premaster.unlink(missing_ok=True)        # otherwise kept: the eval harness compares the two
     return result
@@ -2281,7 +2304,7 @@ def format_duration(seconds: float) -> str:
 
 
 def write_exports(folder: Path, cues: list[dict], dialogue_dir: Path, duration: float,
-                  target_language: str = "English") -> dict:
+                  target_language: str = "English", progress: Callable[[float], None] = lambda value: None) -> dict:
     export_dir = folder / "exports"; export_dir.mkdir(exist_ok=True)
     srt = export_dir / "dub.srt"
     write_srt([{"start": cue["start"], "end": cue["end"], "text": cue.get("english", "")}
@@ -2317,7 +2340,9 @@ def write_exports(folder: Path, cues: list[dict], dialogue_dir: Path, duration: 
     edl.write_text("\n".join(lines), encoding="utf-8")
     speaker_dir = export_dir / "speaker-stems"; speaker_dir.mkdir(exist_ok=True)
     speaker_files = {}
-    for speaker_id in sorted({int(cue.get("speaker_id", 0)) for cue in cues}):
+    speakers = sorted({int(cue.get("speaker_id", 0)) for cue in cues})
+    for number, speaker_id in enumerate(speakers):
+        progress(.6 * number / len(speakers))
         selected = [{**cue, "_audio_line": index} for index, cue in enumerate(cues, 1)
                     if int(cue.get("speaker_id", 0)) == speaker_id]
         if not selected:
@@ -2331,6 +2356,7 @@ def write_exports(folder: Path, cues: list[dict], dialogue_dir: Path, duration: 
         for path in study_files.values(): archive.write(path, Path(path).name)
         archive.write(csv_path, csv_path.name); archive.write(edl, edl.name)
         for index in range(1, len(cues) + 1):
+            progress(.6 + .4 * index / len(cues))
             path = dialogue_dir / f"{index:06d}.wav"
             if path.is_file(): archive.write(path, f"clips/{path.name}")
         for path in speaker_files.values():

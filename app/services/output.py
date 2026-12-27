@@ -10,7 +10,7 @@ import sys
 import threading
 import uuid
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 
 from app.config import settings
 
@@ -83,18 +83,23 @@ def original_is_unchanged(job: dict) -> bool:
         return False
 
 
-def _copy(source: Path, target: Path) -> Path:
+def _copy(source: Path, target: Path, progress: Callable[[float], None] = lambda value: None) -> Path:
     """Copy under a temporary name, so a full disk never leaves half a film behind."""
     partial = target.with_name(target.name + ".dubline-part")
     try:
-        shutil.copy2(source, partial)
+        size, copied = max(1, source.stat().st_size), 0
+        with source.open("rb") as reader, partial.open("wb") as writer:
+            while block := reader.read(4 * 1024 * 1024):
+                writer.write(block); copied += len(block)
+                progress(copied / size)
+        shutil.copystat(source, partial)
         os.replace(partial, target)
     finally:
         partial.unlink(missing_ok=True)
     return target
 
 
-def save_pending(job: dict, output: Path) -> Path:
+def save_pending(job: dict, output: Path, progress: Callable[[float], None] = lambda value: None) -> Path:
     """Move a finished dub into the output folder, never over another file there."""
     options = job.get("options", {})
     folder = Path(options.get("output_dir") or output_folder()) / (options.get("delivery_dir") or "")
@@ -103,7 +108,7 @@ def save_pending(job: dict, output: Path) -> Path:
     target, number = folder / f"{stem}.mkv", 2
     while target.exists():
         target, number = folder / f"{stem} ({number}).mkv", number + 1
-    _copy(output, target)
+    _copy(output, target, progress)
     output.unlink()
     return target
 

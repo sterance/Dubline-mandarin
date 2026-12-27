@@ -11,11 +11,11 @@ import numpy as np
 import soundfile as sf
 
 from app.config import settings
-from app.services.subprocess_control import controlled_lines, terminate_process
+from app.services.subprocess_control import controlled_lines, ffmpeg_seconds, terminate_process
 from app.services.subtitles import matroska_streams
 
 
-def _controlled_capture(command: list[str], checkpoint=None) -> str:
+def _controlled_capture(command: list[str], checkpoint=None, line_seen=lambda line: None) -> str:
     if checkpoint is None:
         result = subprocess.run(command, check=True, capture_output=True, text=True,
                                 encoding="utf-8", errors="replace")
@@ -25,6 +25,7 @@ def _controlled_capture(command: list[str], checkpoint=None) -> str:
     lines = []
     try:
         for line in controlled_lines(process, checkpoint):
+            line_seen(line)
             lines.append(line)
         code = process.wait()
     except BaseException:
@@ -183,9 +184,10 @@ def _performance_metrics(audio: np.ndarray, rate: int) -> dict:
             "pause_ratio": round(pause_ratio, 3), "pitch_hz": round(pitch, 1)}
 
 
-def inspect_cues(cues: list[dict], fitted_dir: Path) -> dict:
+def inspect_cues(cues: list[dict], fitted_dir: Path, progress: Callable[[float], None] = lambda value: None) -> dict:
     flagged = 0
     for index, cue in enumerate(cues, 1):
+        progress(index / len(cues))
         reasons: list[str] = []
         metrics = cue.setdefault("qc", {})
         if cue.get("nonverbal_filler"):
@@ -314,7 +316,8 @@ def _stream_identity(stream: dict) -> dict:
 
 
 def media_qc(output: Path, expected_duration: float, source: Path | None = None, checkpoint=None,
-             expected_language: str = "eng", measure_loudness: bool = True) -> dict:
+             expected_language: str = "eng", measure_loudness: bool = True,
+             progress: Callable[[float], None] = lambda value: None) -> dict:
     probe_output = _controlled_capture(
         ["ffprobe", "-v", "error", "-show_entries", "format=duration",
          "-show_chapters", "-show_format", "-show_streams",
@@ -328,10 +331,15 @@ def media_qc(output: Path, expected_duration: float, source: Path | None = None,
     # Measure the dub itself, wherever it sits among the audio tracks.
     audio_titles = [str(x.get("tags", {}).get("title", "")) for x in streams if x.get("codec_type") == "audio"]
     dub_position = next((i for i, title in enumerate(audio_titles) if DUB_TRACK_MARKER in title), 0)
+
+    def measuring(line: str) -> None:
+        seconds = ffmpeg_seconds(line)
+        if seconds is not None:
+            progress(seconds / max(actual, .001))
     loudness_output = "" if not measure_loudness else _controlled_capture(
-        ["ffmpeg", "-hide_banner", "-nostats", "-i", str(output), "-map", f"0:a:{dub_position}", "-af",
+        ["ffmpeg", "-hide_banner", "-nostats", "-progress", "pipe:1", "-i", str(output), "-map", f"0:a:{dub_position}", "-af",
          "loudnorm=I=-24:TP=-2:LRA=7:print_format=json", "-f", "null", "NUL"],
-        checkpoint,
+        checkpoint, measuring,
     )
     measured = {}
     match = __import__('re').findall(r"\{[^{}]+\}", loudness_output, flags=__import__('re').S)

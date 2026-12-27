@@ -31,7 +31,8 @@ def sample_offsets(duration: float, maximum: int = 4) -> list[float]:
 
 
 def detect_language(source: Path, audio_index: int, duration: float, folder: Path,
-                    checkpoint: Callable[[], None], model_name: str | None = None) -> dict:
+                    checkpoint: Callable[[], None], model_name: str | None = None,
+                    progress: Callable[[float], None] = lambda value: None) -> dict:
     result_path = folder / "language-id.json"
     if result_path.is_file():
         try:
@@ -67,6 +68,10 @@ def detect_language(source: Path, audio_index: int, duration: float, folder: Pat
     try:
         for line in controlled_lines(process, checkpoint):
             tail.append(line.rstrip()); tail = tail[-20:]
+            try:
+                progress(float(json.loads(line)["progress"]))
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+                continue
         code = process.wait()
     except BaseException:
         terminate_process(process); raise

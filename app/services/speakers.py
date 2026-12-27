@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 from collections import defaultdict
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import soundfile as sf
@@ -10,14 +11,16 @@ import soundfile as sf
 from app.config import settings
 
 
-def analyze_speakers(dialogue_audio: Path, cues: list[dict], output_dir: Path) -> dict[int, Path]:
+def analyze_speakers(dialogue_audio: Path, cues: list[dict], output_dir: Path,
+                     progress: Callable[[float], None] = lambda value: None) -> dict[int, Path]:
     """Cluster cue-level CAMPPlus voiceprints and build a clean reference bank."""
     if not cues:
         return {}
     if all("speaker_id" in cue for cue in cues):
         # The voices are already told apart: only each line's loudness is still needed.
         with sf.SoundFile(dialogue_audio) as reader:
-            for cue in cues:
+            for number, cue in enumerate(cues, 1):
+                progress(number / len(cues))
                 start = max(0, round((float(cue["start"]) - 0.12) * reader.samplerate))
                 end = min(len(reader), round((float(cue["end"]) + 0.12) * reader.samplerate))
                 reader.seek(min(start, len(reader)))
@@ -45,6 +48,7 @@ def analyze_speakers(dialogue_audio: Path, cues: list[dict], output_dir: Path) -
     with sf.SoundFile(dialogue_audio) as reader, torch.inference_mode():
         source_rate = reader.samplerate
         for index, cue in enumerate(cues):
+            progress((index + 1) / len(cues))
             start = max(0, round((float(cue["start"]) - 0.12) * source_rate))
             end = min(len(reader), round((float(cue["end"]) + 0.12) * source_rate))
             if end <= start:
@@ -186,7 +190,7 @@ def build_reference_bank(dialogue_audio: Path, cues: list[dict], output_dir: Pat
 
 
 def score_speaker_similarity(cues: list[dict], generated_dir: Path,
-                             references: dict[int, Path]) -> None:
+                             references: dict[int, Path], progress: Callable[[float], None] = lambda value: None) -> None:
     """Add CAMPPlus cosine similarity between each take and its character bank."""
     if not cues or not references:
         return
@@ -218,6 +222,7 @@ def score_speaker_similarity(cues: list[dict], generated_dir: Path,
 
     banks = {speaker_id: embed(path) for speaker_id, path in references.items() if path.is_file()}
     for index, cue in enumerate(cues, 1):
+        progress(index / len(cues))
         bank = banks.get(int(cue.get("speaker_id", 0))); line = generated_dir / f"{index:06d}.wav"
         value = embed(line) if bank is not None and line.is_file() else None
         if bank is not None and value is not None:

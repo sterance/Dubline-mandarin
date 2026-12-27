@@ -100,7 +100,8 @@ def rms(samples: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(samples, dtype=np.float64)) + 1e-12))
 
 
-def analyze_performance(audio: Path, cues: list[dict], spatial_audio: Path | None = None) -> None:
+def analyze_performance(audio: Path, cues: list[dict], spatial_audio: Path | None = None,
+                        progress: Callable[[float], None] = lambda value: None) -> None:
     """Measure source energy, pauses, pitch, and stereo position for performance/mix matching."""
     if settings.dub_measure_pitch:
         import librosa
@@ -108,7 +109,8 @@ def analyze_performance(audio: Path, cues: list[dict], spatial_audio: Path | Non
     spatial_path = spatial_audio if spatial_audio and spatial_audio.is_file() else audio
     with sf.SoundFile(audio) as reader, sf.SoundFile(spatial_path) as spatial_reader:
         rate = reader.samplerate
-        for cue in cues:
+        for number, cue in enumerate(cues):
+            progress(number / len(cues))
             start = max(0, round(float(cue["start"]) * rate))
             end = min(len(reader), round(float(cue["end"]) * rate))
             if end <= start:

@@ -18,6 +18,7 @@ from app.services.worker_profile import report_timers, timed
 
 
 def main() -> None:
+    sys.stdout.reconfigure(line_buffering=True)  # so the page hears about each loaded part straight away
     parser = argparse.ArgumentParser()
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--wait", action="store_true", help="prepare now, then read the manifest path from stdin")

@@ -225,8 +225,13 @@ def _voice_worker(manifest: Path) -> subprocess.Popen:
     return process
 
 
-def synthesize_voice_lines(manifest_data: dict, folder: Path,
-                           progress: Callable[[dict], None], checkpoint: Callable[[], None]) -> None:
+# What IndexTTS prints as each part of the model is ready.
+LOADED_PARTS = ("GPT weights restored", "semantic_codec weights restored from", "s2mel weights restored",
+                "campplus_model weights restored", "bigvgan weights restored")
+
+
+def synthesize_voice_lines(manifest_data: dict, folder: Path, progress: Callable[[dict], None],
+                           checkpoint: Callable[[], None], loading: Callable[[float], None] = lambda value: None) -> None:
     manifest = folder / "tts-manifest.json"
     manifest.write_text(json.dumps(manifest_data, ensure_ascii=False, indent=2), encoding="utf-8")
     process = _voice_worker(manifest)
@@ -235,6 +240,10 @@ def synthesize_voice_lines(manifest_data: dict, folder: Path,
         for line in controlled_lines(process, checkpoint):
             tail.append(line.rstrip())
             tail = tail[-30:]
+            loaded = next((number for number, part in enumerate(LOADED_PARTS, 1) if part in line), 0)
+            if loaded:
+                loading(loaded / len(LOADED_PARTS))
+                continue
             try:
                 event = json.loads(line)
                 if "progress" in event and "index" in event:
