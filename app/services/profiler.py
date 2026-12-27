@@ -131,7 +131,7 @@ class Profiler:
         except (OSError, ValueError, KeyError):
             return []
 
-    def stage(self, label: str, progress: float | None) -> None:
+    def stage(self, label: str, progress: float | None, left: float | None = None) -> None:
         now, key = time.monotonic(), stage_key(label)
         if self.stages and self.stages[-1]["stage"] == key:
             current = self.stages[-1]
@@ -141,7 +141,7 @@ class Profiler:
         else:
             self._close_stage(now)
             self.stages.append({"stage": key, "at": round(now - self.started, 2), "seconds": 0.0,
-                                "progress_from": progress, "progress_to": progress, "steps": []})
+                                "progress_from": progress, "progress_to": progress, "left": left, "steps": []})
             if now - self.last_save >= SAVE_EVERY:
                 self.save("running")
         self.last_update = now
@@ -263,9 +263,10 @@ def start(job: dict) -> None:
 
 
 @_safe
-def stage(label: str, progress: float | None = None) -> None:
+def stage(label: str, progress: float | None = None, left: float | None = None) -> None:
+    """``left`` is the time left that the page shows, so that a log tells how good the estimate was."""
     if _active:
-        _active.stage(label, progress)
+        _active.stage(label, progress, left)
 
 
 @_safe
@@ -407,11 +408,12 @@ def summary(document: dict) -> str:
         for name, row in sorted(extra.items(), key=lambda pair: -pair[1]["seconds"]):
             lines.append(f"{clock(row['seconds']):>8} {row['calls']:>8}  {name}")
 
-    lines += ["", "IN ORDER, with the progress bar at the start and end of each stage"]
+    lines += ["", "IN ORDER, with the progress bar at the start and end of each stage, and the time left it showed at the start"]
     for number, session in enumerate(sessions, 1):
         if len(sessions) > 1:
             lines.append(f"Session {number}, {session['began_at']}, {session['status']}")
         for item in session["stages"]:
             span = "" if item["progress_from"] is None else f"{item['progress_from']:g}% to {item['progress_to']:g}%"
-            lines.append(f"{clock(item['at']):>8} {clock(item['seconds']):>8}  {span:<18} {item['stage']}")
+            left = "" if item.get("left") is None else clock(item["left"])
+            lines.append(f"{clock(item['at']):>8} {clock(item['seconds']):>8}  {span:<18} {left:>8}  {item['stage']}")
     return "\n".join(lines) + "\n"

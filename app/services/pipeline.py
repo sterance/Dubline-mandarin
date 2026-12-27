@@ -11,7 +11,6 @@ import subprocess
 import sys
 import threading
 import time
-import statistics
 from functools import partial
 from pathlib import Path
 from typing import Callable
@@ -26,6 +25,7 @@ from app.services.language_id import FORCE_LANGUAGE_CONFIDENCE, detect_language,
 from app.services.asr import transcribe_aligned
 from app.services.adapter import adapt_dialogue
 from app.services.early_translation import EarlyTranslation, merge_by_sentence
+from app.services.estimate import Estimate
 from app.services.dialogue import analyze_performance, build_adaptive_dialogue, is_nonverbal_filler, measure_dialogue_leakage, merge_into_utterances
 from app.services.diarization import assign_diarized_speakers, diarize
 from app.services.qc import backtranscribe_lines, evaluate_media_qc, inspect_cues, media_qc, write_report
@@ -250,10 +250,16 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
     def active_seconds() -> float:
         return accumulated_active + max(0.0, time.time() - run_started_at)
 
-    def update(progress: float, stage: str, **extra) -> dict:
-        profiler.stage(stage, progress)
+    estimate = Estimate(options, behind=accumulated_active, shown=float(job.get("progress") or 0))
+
+    def update(milestone: float, stage: str, **extra) -> dict:
+        """``milestone`` is the place in the order of steps; the bar itself follows the time."""
+        if extra.get("cues"):
+            estimate.lines = len(extra["cues"])
+        shown = {"progress": round(milestone, 1), **estimate.shown_on_page(stage)}
+        profiler.stage(stage, shown["progress"], (shown.get("eta") or {}).get("remaining_seconds"))
         with profiler.overhead("saving progress to the job database"):
-            return store.update(job_id, status="processing", progress=round(progress, 1), stage=stage, **extra)
+            return store.update(job_id, status="processing", milestone=round(milestone, 1), stage=stage, **shown, **extra)
 
     def log(message: str) -> None:
         store.append_log(job_id, message)
@@ -310,26 +316,7 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
             "audio_selection_warnings": audio_warnings,
         }
         store.update(job_id, media=media)
-        historical_factors = []
-        for previous in store.list_summaries(50):
-            previous_media = previous.get("media") or {}
-            if (previous.get("status") not in {"complete", "needs_review"}
-                    or previous_media.get("media_kind") != media["media_kind"]):
-                continue
-            factor = (previous.get("throughput") or {}).get("realtime_factor")
-            if factor is None and previous.get("processing_started_at") and previous.get("updated_at"):
-                prior_duration = float(previous_media.get("duration") or 0)
-                if prior_duration > 0:
-                    factor = (float(previous["updated_at"]) - float(previous["processing_started_at"])) / prior_duration
-            if factor is not None and .2 <= float(factor) <= 2000:
-                historical_factors.append(float(factor))
-        if historical_factors:
-            factor = statistics.median(historical_factors)
-            store.update(job_id, eta={"predicted_seconds": round(duration * factor),
-                                      "historical_realtime_factor": round(factor, 2),
-                                      "sample_jobs": len(historical_factors)})
-        else:
-            store.update(job_id, eta={"predicted_seconds": None, "sample_jobs": 0})
+        estimate.film = duration
         log(f"Media inspected: {format_duration(duration)}, "
             f"{len(subs)} embedded subtitle track(s)")
         log(f"Working soundtrack: stream {working_audio['index']} · {working_audio['title']} · "
@@ -1268,6 +1255,10 @@ def run_pipeline(job_id: str, store: JobStore) -> None:
                      throughput=throughput, active_processing_seconds=round(elapsed, 1),
                      active_run_started_at=None)
         store.update(job_id, exports=exports)
+        try:
+            estimate.learn()
+        except Exception as exc:                  # the dub is finished whatever happens here
+            log(f"The time this run took could not be saved for the next estimate: {exc}")
         log("The finished dub could not be saved to the output folder: " + delivery_error if delivery_error
             else f"Saved the finished dub to {output}; it is waiting for you to watch it")
         for failure in final_qc["failures"]:

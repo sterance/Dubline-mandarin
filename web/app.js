@@ -195,17 +195,16 @@ function renderJob(job) {
   $('#jobStatus').className = `kicker status-${job.status}`;
   $('#jobStage').textContent = job.stage || 'Queued';
   $('#jobPercent').textContent = `${Math.round(progress)}%`;
-  if (job.status === 'processing' && job.processing_started_at) {
-    const elapsed = Number(job.active_processing_seconds || 0) + (job.active_run_started_at ? Date.now() / 1000 - Number(job.active_run_started_at) : 0);
-    const predicted = Number(job.eta?.predicted_seconds || 0);
-    $('#etaLabel').textContent = predicted > 0
-      ? `About ${formatTime(Math.max(0, predicted - elapsed))} remaining · based on ${job.eta.sample_jobs} local film${job.eta.sample_jobs === 1 ? '' : 's'}`
-      : `${formatTime(elapsed)} elapsed · first completed film establishes this PC's ETA`;
-  } else $('#etaLabel').textContent = job.status === 'queued' ? 'Waiting for the single local GPU worker' : 'Timeline protected';
+  const running = job.status === 'processing' && job.active_run_started_at, now = Date.now() / 1000;
+  const elapsed = Number(job.active_processing_seconds || 0) + (running ? now - Number(job.active_run_started_at) : 0);
+  // Pauses count for neither: a paused project keeps the time that was left.
+  const left = running ? Number(job.eta?.finishes_at) - now : Number(job.eta?.remaining_seconds);
+  $('#etaLabel').textContent = !elapsed ? (job.status === 'queued' ? 'Waiting for the single local GPU worker' : '')
+    : `${formatTime(elapsed)} elapsed${['processing', 'paused', 'queued'].includes(job.status) && job.eta?.finishes_at ? ` · ${formatLeft(left)}` : ''}`;
   $('#progressBar').style.width = `${progress}%`;
   $('#progressRing').style.setProperty('--progress', `${progress * 3.6}deg`);
   $('#jobMeta').textContent = job.media ? `${job.media.video_codec?.toUpperCase() || job.media.media_kind?.toUpperCase() || 'MEDIA'} · ${formatTime(job.media.duration)} · processed locally` : 'Preparing source details';
-  document.querySelectorAll('.pipeline-steps span').forEach(step => step.classList.toggle('done', progress >= Number(step.dataset.at)));
+  document.querySelectorAll('.pipeline-steps span').forEach(step => step.classList.toggle('done', Number(job.milestone ?? progress) >= Number(step.dataset.at)));
   $('#cueSource').textContent = job.cue_source || 'Detecting…';
   $('#lineCount').textContent = (job.cues?.length || job.cue_count) ? (job.cues?.length || job.cue_count).toLocaleString() : '—';
   $('#runtime').textContent = job.media ? formatTime(job.media.duration) : '—';
@@ -316,6 +315,7 @@ function labelStatus(job) {
 }
 function formatBytes(bytes = 0) { if (!bytes) return '0 B'; const units = ['B', 'KB', 'MB', 'GB', 'TB'], i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024))); return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0)} ${units[i]}`; }
 function formatTime(seconds = 0) { const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = Math.floor(seconds % 60); return h ? `${h}h ${m}m` : `${m}:${String(s).padStart(2, '0')}`; }
+function formatLeft(seconds) { const minutes = Math.round(seconds / 60); return minutes < 1 ? 'less than a minute left' : `about ${minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`} left`; }
 function formatCueTime(seconds = 0) { const h = Math.floor(seconds / 3600), m = Math.floor(seconds % 3600 / 60), s = Math.floor(seconds % 60); return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`; }
 function relativeTime(ts) { const delta = Math.max(0, Date.now() / 1000 - ts); if (delta < 60) return 'now'; if (delta < 3600) return `${Math.floor(delta / 60)}m ago`; if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`; return `${Math.floor(delta / 86400)}d ago`; }
 function initials(text = 'Voice') { return text.split(/\s+/).map(x => x[0]).join('').slice(0, 2).toUpperCase(); }

@@ -124,7 +124,7 @@ class JobStore:
         """Return lightweight polling records without loading cue and log documents."""
         fields = (
             "id", "filename", "status", "stage", "progress", "created_at", "updated_at",
-            "processing_started_at", "active_run_started_at", "active_processing_seconds",
+            "processing_started_at", "active_run_started_at", "active_processing_seconds", "milestone",
             "cue_count", "cue_revision", "log_revision", "current_cue", "output_size",
             "error", "control", "options", "media", "qc", "eta", "throughput",
             "media_selection", "review",
